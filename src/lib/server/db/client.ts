@@ -16,7 +16,7 @@ export function createSqliteConnection(dbPath: string): {
 
   const sqlite = new Database(dbPath, { create: true });
 
-  sqlite.exec(`
+  sqlite.run(`
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA busy_timeout = 5000;
@@ -31,18 +31,18 @@ export function createSqliteConnection(dbPath: string): {
 }
 
 export function ensureFtsTable(sqlite: Database): void {
-  sqlite.exec(`
-        CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
-          entity_type UNINDEXED,
-          entity_id UNINDEXED,
-          url_path UNINDEXED,
-          board_slug UNINDEXED,
-          grade_slug UNINDEXED,
-          subject_slug UNINDEXED,
-          title,
-          summary,
-          keywords,
-          tokenize = 'porter unicode61'
-        );
-      `);
+  sqlite.run(`
+       CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+         entity_type UNINDEXED,
+         entity_id UNINDEXED,
+         url_path UNINDEXED,
+         board_slug UNINDEXED,
+         grade_slug UNINDEXED,
+         subject_slug UNINDEXED,
+         title,
+         summary,
+         keywords,
+         tokenize = 'porter unicode61'
+       );
+     `);
 }

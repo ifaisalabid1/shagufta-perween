@@ -10,7 +10,7 @@ if (!building) {
 
   process.on("sveltekit:shutdown", () => {
     try {
-      sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      sqlite.run("PRAGMA wal_checkpoint(TRUNCATE);");
       sqlite.close();
     } catch {
       // Ignore already-closed errors during shutdown
