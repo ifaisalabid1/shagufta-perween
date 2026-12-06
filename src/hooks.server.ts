@@ -13,7 +13,11 @@ function applySecurityHeaders(headers: Headers, pathname: string): void {
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
-  if (pathname.startsWith("/admin") || pathname.startsWith("/api")) {
+  if (
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/api") ||
+    pathname.startsWith("/downloads")
+  ) {
     headers.set("X-Robots-Tag", "noindex, nofollow");
   }
 }
@@ -46,6 +50,7 @@ const redirectHandle: Handle = async ({ event, resolve }) => {
   if (
     pathname.startsWith("/api/") ||
     pathname.startsWith("/admin") ||
+    pathname.startsWith("/downloads/") ||
     pathname.startsWith("/_app/")
   ) {
     return resolve(event);
@@ -97,7 +102,13 @@ const authHandle: Handle = async ({ event, resolve }) => {
 const adminGuardHandle: Handle = async ({ event, resolve }) => {
   const { pathname } = event.url;
 
-  if (!pathname.startsWith("/api/admin")) {
+  if (!pathname.startsWith("/admin") || pathname.startsWith("/admin/login")) {
+    return resolve(event);
+  }
+
+  // Let GET/HEAD requests pass through to SvelteKit load functions, which perform
+  // native SvelteKit redirects cleanly for both SSR and CSR (__data.json) navigations.
+  if (event.request.method === "GET" || event.request.method === "HEAD") {
     return resolve(event);
   }
 
@@ -122,19 +133,19 @@ const adminGuardHandle: Handle = async ({ event, resolve }) => {
     );
   }
 
-  const is2faSetupRoute = pathname.startsWith("/api/admin/2fa");
+  const is2faSetupRoute = pathname.startsWith("/admin/setup-2fa");
   if (!is2faSetupRoute && !user.twoFactorEnabled) {
     return Response.json(
       {
         error: "2FA_REQUIRED",
-        message: "Authenticator 2FA setup is mandatory before accessing admin APIs"
+        message: "Authenticator 2FA setup is mandatory before accessing admin actions"
       },
       { status: 403 }
     );
   }
 
   const isAdminOnlyRoute =
-    pathname.startsWith("/api/admin/users") || pathname.startsWith("/api/admin/redirects");
+    pathname.startsWith("/admin/users") || pathname.startsWith("/admin/redirects");
   if (isAdminOnlyRoute && user.role !== "admin") {
     return Response.json(
       { error: "FORBIDDEN", message: "Administrator role required" },

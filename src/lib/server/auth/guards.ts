@@ -1,4 +1,4 @@
-import { error } from "@sveltejs/kit";
+import { error, redirect } from "@sveltejs/kit";
 
 export type AuthUser = NonNullable<App.Locals["user"]>;
 export type AuthSession = NonNullable<App.Locals["session"]>;
@@ -43,6 +43,45 @@ export function requireEditorial(locals: App.Locals): VerifiedEditorialContext {
 
 export function requireAdmin(locals: App.Locals): VerifiedEditorialContext {
   const ctx = requireEditorial(locals);
+
+  if (ctx.user.role !== "admin") {
+    error(403, "Administrator role required");
+  }
+
+  return ctx;
+}
+
+export function requireEditorialSessionPage(locals: App.Locals): VerifiedEditorialContext {
+  if (!locals.user || !locals.session) {
+    redirect(303, "/admin/login");
+  }
+
+  if (locals.user.banned) {
+    error(403, "Your account has been suspended");
+  }
+
+  if (!isEditorialRole(locals.user.role)) {
+    error(403, "Editorial privileges required");
+  }
+
+  return {
+    user: locals.user,
+    session: locals.session
+  };
+}
+
+export function requireEditorialPage(locals: App.Locals): VerifiedEditorialContext {
+  const ctx = requireEditorialSessionPage(locals);
+
+  if (!ctx.user.twoFactorEnabled) {
+    redirect(303, "/admin/setup-2fa");
+  }
+
+  return ctx;
+}
+
+export function requireAdminPage(locals: App.Locals): VerifiedEditorialContext {
+  const ctx = requireEditorialPage(locals);
 
   if (ctx.user.role !== "admin") {
     error(403, "Administrator role required");
