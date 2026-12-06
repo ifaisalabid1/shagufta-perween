@@ -28,3 +28,5 @@ vite.config.ts.timestamp-*
 *.db
 *.db-wal
 *.db-shm
+
+landing-page.html
