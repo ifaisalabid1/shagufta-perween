@@ -21,9 +21,8 @@ export default defineConfig(
       globals: { ...globals.browser, ...globals.node }
     },
     rules: {
-      // typescript-eslint strongly recommend that you do not use the no-undef lint rule on TypeScript projects.
-      // see: https://typescript-eslint.io/troubleshooting/faqs/eslint/#i-get-errors-from-the-no-undef-rule-about-global-variables-not-being-defined-even-though-there-are-no-typescript-errors
-      "no-undef": "off"
+      "no-undef": "off",
+      "@typescript-eslint/no-deprecated": "error"
     }
   },
   {
@@ -36,9 +35,16 @@ export default defineConfig(
       }
     }
   },
+  // Silence unsafe-* false positives in generated shadcn-svelte UI components
   {
+    files: ["src/lib/components/ui/**/*.svelte"],
     rules: {
-      "@typescript-eslint/no-deprecated": "error"
+      "@typescript-eslint/no-unsafe-assignment": "off",
+      "@typescript-eslint/no-unsafe-argument": "off",
+      "@typescript-eslint/no-unsafe-call": "off",
+      "@typescript-eslint/no-unsafe-member-access": "off",
+      "@typescript-eslint/no-unsafe-return": "off",
+      "svelte/no-navigation-without-resolve": "off"
     }
   }
 );
