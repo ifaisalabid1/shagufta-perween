@@ -21,7 +21,15 @@ import {
 } from "#lib/utils/slug.ts";
 import type { PageServerLoad } from "./$types";
 
-export const load: PageServerLoad = ({ params }) => {
+const BOT_USER_AGENT_RE =
+  /bot|crawler|spider|slurp|mediapartners|facebookexternalhit|whatsapp|telegrambot|discordbot|linkedinbot|preview|curl|wget|python-requests|go-http-client|headless/i;
+
+function isLikelyBot(userAgent: string | null): boolean {
+  if (!userAgent) return false;
+  return BOT_USER_AGENT_RE.test(userAgent);
+}
+
+export const load: PageServerLoad = ({ params, request }) => {
   const record = getPublishedArticleBySlugs({
     boardSlug: params.board,
     gradeSlug: params.grade,
@@ -34,7 +42,10 @@ export const load: PageServerLoad = ({ params }) => {
     error(404, "Article not found");
   }
 
-  incrementArticleViewCount(record.article.id);
+  const counted = !isLikelyBot(request.headers.get("user-agent"));
+  if (counted) {
+    incrementArticleViewCount(record.article.id);
+  }
 
   const { board, grade, subject, article } = record;
   const visibleChapter =
@@ -153,7 +164,7 @@ export const load: PageServerLoad = ({ params }) => {
       faqJson: article.faqJson,
       publishedAt: article.publishedAt,
       updatedAt: article.updatedAt,
-      viewCount: article.viewCount + 1
+      viewCount: counted ? article.viewCount + 1 : article.viewCount
     },
     coverImage,
     relatedArticles,

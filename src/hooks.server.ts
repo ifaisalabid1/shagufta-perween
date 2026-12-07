@@ -11,6 +11,7 @@ function applySecurityHeaders(headers: Headers, pathname: string): void {
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
   if (
@@ -85,7 +86,8 @@ const authHandle: Handle = async ({ event, resolve }) => {
   event.locals.user = null;
   event.locals.session = null;
 
-  if (!building) {
+  const cookieHeader = event.request.headers.get("cookie");
+  if (!building && cookieHeader?.includes("better-auth")) {
     const sessionData = await auth.api.getSession({
       headers: event.request.headers
     });

@@ -1,4 +1,17 @@
+www.example.com {
+    redir https://example.com{uri} permanent
+}
+
 example.com {
+    # Recommended behind Cloudflare Proxy (Orange Cloud):
+    # Generate a 15-year Cloudflare Origin CA cert + Authenticated Origin Pull CA, then enable:
+    # tls /etc/ssl/cloudflare/origin.pem /etc/ssl/cloudflare/origin.key {
+    #     client_auth {
+    #         mode require_and_verify
+    #         trusted_ca_cert_file /etc/ssl/cloudflare/origin-pull-ca.pem
+    #     }
+    # }
+
     encode zstd gzip
 
     request_body {

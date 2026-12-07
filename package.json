@@ -20,7 +20,8 @@
     "db:migrate": "bun run src/lib/server/db/migrate.ts",
     "db:studio": "bunx drizzle-kit studio",
     "db:seed": "bun run src/lib/server/db/seed.ts",
-    "db:backup": "bun run src/lib/server/db/backup.ts"
+    "db:backup": "bun run src/lib/server/db/backup.ts",
+    "auth:create-admin": "bun run src/lib/server/auth/create-admin.ts"
   },
   "devDependencies": {
     "@better-auth/drizzle-adapter": "^1.7.29",
