@@ -234,7 +234,7 @@ export function listPublishedMcqTestsBySubject(params: {
       attemptCount: mcqTests.attemptCount,
       chapterId: mcqTests.chapterId,
       publishedAt: mcqTests.publishedAt,
-      questionCount: sql<number>`(select count(*) from mcq_questions q where q.test_id = ${mcqTests.id})`
+      questionCount: sql<number>`(select count(*) from mcq_questions q where q.test_id = mcq_tests.id)`
     })
     .from(mcqTests)
     .where(and(...conditions))
