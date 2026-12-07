@@ -136,7 +136,8 @@ const adminGuardHandle: Handle = async ({ event, resolve }) => {
   }
 
   const is2faSetupRoute = pathname.startsWith("/admin/setup-2fa");
-  if (!is2faSetupRoute && !user.twoFactorEnabled) {
+  const isLogoutAction = pathname === "/admin" && event.url.searchParams.has("/logout");
+  if (!is2faSetupRoute && !isLogoutAction && !user.twoFactorEnabled) {
     return Response.json(
       {
         error: "2FA_REQUIRED",

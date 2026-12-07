@@ -164,14 +164,24 @@ export const actions: Actions = {
         });
       }
 
+      const actualMime = stat.type.split(";")[0]?.trim().toLowerCase() ?? "";
+      const mimeMismatch = Boolean(
+        actualMime &&
+        actualMime !== "application/octet-stream" &&
+        actualMime !== parsed.data.mimeType.toLowerCase()
+      );
+
       const sizeCheck = validateUploadRequest({
         bucket: parsed.data.bucket,
         mimeType: parsed.data.mimeType,
         sizeBytes: stat.size
       });
-      if (!sizeCheck.ok) {
+      if (!sizeCheck.ok || mimeMismatch) {
+        await deleteObject(parsed.data.bucket, parsed.data.objectKey).catch(() => {});
         return fail<ActionFailureBody>(400, {
-          error: sizeCheck.message,
+          error: !sizeCheck.ok
+            ? sizeCheck.message
+            : "Uploaded file Content-Type does not match declared MIME type",
           code: "INVALID_UPLOAD"
         });
       }

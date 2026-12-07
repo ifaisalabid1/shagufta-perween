@@ -60,7 +60,13 @@ export const mcqReorderSchema = v.object({
 });
 
 export const mcqSubmitSchema = v.object({
-  answers: v.record(uuidSchema, v.pipe(v.string(), v.trim(), v.minLength(1)))
+  answers: v.pipe(
+    v.record(uuidSchema, v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))),
+    v.check(
+      (answers) => Object.keys(answers).length <= 200,
+      "Too many answers submitted in a single attempt"
+    )
+  )
 });
 
 export type McqOptionInput = v.InferOutput<typeof mcqOptionInputSchema>;

@@ -24,7 +24,6 @@
     "auth:create-admin": "bun run src/lib/server/auth/create-admin.ts"
   },
   "devDependencies": {
-    "@better-auth/drizzle-adapter": "^1.7.29",
     "@eslint/js": "^10.0.1",
     "@fontsource-variable/inter": "^5.3.0",
     "@internationalized/date": "^3.12.0",
@@ -48,11 +47,9 @@
     "@types/katex": "^0.16.8",
     "@types/nodemailer": "^8.0.2",
     "@types/qrcode": "^1.5.6",
-    "better-auth": "^1.7.29",
     "bits-ui": "^2.20.0",
     "cn": "^0.5.2",
     "drizzle-kit": "^0.31.11",
-    "drizzle-orm": "^0.45.4",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-svelte": "^3.24.1",
@@ -75,5 +72,10 @@
     "typescript-eslint": "^8.74.0",
     "valibot": "^1.6.0",
     "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "@better-auth/drizzle-adapter": "^1.7.30",
+    "better-auth": "^1.7.30",
+    "drizzle-orm": "^0.45.4"
   }
 }

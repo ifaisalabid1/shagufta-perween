@@ -6,6 +6,7 @@ import {
   getPublishedMcqTestForAttempt,
   gradeMcqTestSubmission
 } from "#lib/server/repositories/mcq.repo.ts";
+import { checkRateLimit, getClientIp, hashIdentifier } from "#lib/server/services/rate-limit.ts";
 import {
   buildBreadcrumbSchema,
   buildCanonicalUrl,
@@ -119,7 +120,21 @@ export const load: PageServerLoad = ({ params }) => {
 };
 
 export const actions: Actions = {
-  submit: async ({ params, request }) => {
+  submit: async (event) => {
+    const ipHash = hashIdentifier(getClientIp(event));
+    const rate = checkRateLimit(`mcq-submit:${ipHash}`, {
+      limit: 30,
+      windowMs: 600_000
+    });
+
+    if (!rate.allowed) {
+      return fail(429, {
+        code: "RATE_LIMITED" as const,
+        error: `Too many quiz submissions. Please wait ${rate.retryAfterSeconds} seconds and try again.`
+      });
+    }
+
+    const { params, request } = event;
     const record = getPublishedMcqTestForAttempt({
       boardSlug: params.board,
       gradeSlug: params.grade,

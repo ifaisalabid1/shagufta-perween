@@ -54,7 +54,19 @@ export const actions: Actions = {
       return validationFail(parsed);
     }
 
-    const rateKey = `login:${hashIdentifier(`${getClientIp(event)}:${parsed.data.email.toLowerCase()}`)}`;
+    const clientIp = getClientIp(event);
+    const ipRate = checkRateLimit(`login-ip:${hashIdentifier(clientIp)}`, {
+      limit: 25,
+      windowMs: 15 * 60_000
+    });
+    if (!ipRate.allowed) {
+      return fail(429, {
+        error: `Too many sign-in attempts from your network. Try again in ${ipRate.retryAfterSeconds}s.`,
+        email: parsed.data.email
+      });
+    }
+
+    const rateKey = `login:${hashIdentifier(`${clientIp}:${parsed.data.email.toLowerCase()}`)}`;
     const rate = checkRateLimit(rateKey, { limit: 10, windowMs: 15 * 60_000 });
     if (!rate.allowed) {
       return fail(429, {

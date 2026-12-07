@@ -10,6 +10,7 @@ import {
   requireEditorialSessionPage
 } from "#lib/server/auth/guards.ts";
 import { auth } from "#lib/server/auth/index.ts";
+import { checkRateLimit, getClientIp, hashIdentifier } from "#lib/server/services/rate-limit.ts";
 
 const passwordConfirmSchema = v.object({
   password: v.pipe(v.string(), v.minLength(1, "Current password is required"))
@@ -39,7 +40,16 @@ export const load: PageServerLoad = ({ locals }) => {
 
 export const actions: Actions = {
   generate: async (event) => {
-    requireEditorialSessionOnly(event.locals);
+    const { user } = requireEditorialSessionOnly(event.locals);
+    const rate = checkRateLimit(
+      `2fa-setup-gen:${hashIdentifier(`${getClientIp(event)}:${user.id}`)}`,
+      { limit: 10, windowMs: 15 * 60_000 }
+    );
+    if (!rate.allowed) {
+      return fail(429, {
+        error: `Too many 2FA setup attempts. Try again in ${rate.retryAfterSeconds}s.`
+      });
+    }
     const formData = await event.request.formData();
     const parsed = parseWithSchema(passwordConfirmSchema, {
       password: getFormString(formData, "password")
@@ -81,7 +91,16 @@ export const actions: Actions = {
   },
 
   confirm: async (event) => {
-    requireEditorialSessionOnly(event.locals);
+    const { user } = requireEditorialSessionOnly(event.locals);
+    const rate = checkRateLimit(
+      `2fa-setup-verify:${hashIdentifier(`${getClientIp(event)}:${user.id}`)}`,
+      { limit: 10, windowMs: 15 * 60_000 }
+    );
+    if (!rate.allowed) {
+      return fail(429, {
+        error: `Too many verification attempts. Try again in ${rate.retryAfterSeconds}s.`
+      });
+    }
     const formData = await event.request.formData();
     const parsed = parseWithSchema(verifyCodeSchema, {
       code: getFormString(formData, "code").replace(/\s+/g, "")

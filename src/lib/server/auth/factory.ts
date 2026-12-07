@@ -25,6 +25,11 @@ export function createAuth(options: CreateAuthOptions) {
     baseURL: options.baseURL,
     secret: options.secret,
     trustedOrigins: options.trustedOrigins,
+    advanced: {
+      ipAddress: {
+        ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for"]
+      }
+    },
     database: drizzleAdapter(options.db, {
       provider: "sqlite",
       schema: {

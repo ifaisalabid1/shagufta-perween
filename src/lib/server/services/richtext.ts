@@ -18,6 +18,14 @@ export interface RenderedRichText {
   toc: TocItem[];
 }
 
+const ALLOWED_TEXT_ALIGNS = new Set(["center", "right", "justify"]);
+const KATEX_SAFE_OPTIONS = {
+  throwOnError: false,
+  trust: false,
+  maxSize: 10,
+  maxExpand: 1000
+} as const;
+
 function getStringAttr(attrs: Record<string, unknown> | undefined, key: string): string {
   const val = attrs?.[key];
   return typeof val === "string" ? val : "";
@@ -45,8 +53,8 @@ function slugifyHeading(text: string): string {
 
 function sanitizeHref(raw: string): string {
   const href = raw.trim();
-  if (!href) return "#";
-  if (/^(https?:\/\/|mailto:|\/|#)/i.test(href)) {
+  if (!href || href.startsWith("//")) return "#";
+  if (/^(\/$|https?:\/\/|mailto:|\/[^/]|#)/i.test(href)) {
     return href;
   }
   return "#";
@@ -54,7 +62,7 @@ function sanitizeHref(raw: string): string {
 
 function sanitizeImageSrc(raw: string): string {
   const src = raw.trim();
-  if (!src) return "";
+  if (!src || src.startsWith("//")) return "";
   if (/^(javascript|vbscript|data):/i.test(src)) {
     return "";
   }
@@ -124,6 +132,15 @@ export function renderRichTextDocument(input: string | JSONContent): RenderedRic
     content: doc,
     options: {
       nodeMapping: {
+        paragraph({ node, children }) {
+          const attrs = node.attrs as Record<string, unknown> | undefined;
+          const textAlign = getStringAttr(attrs, "textAlign");
+          const htmlAttrs: Record<string, string> = {};
+          if (ALLOWED_TEXT_ALIGNS.has(textAlign)) {
+            htmlAttrs.style = `text-align: ${textAlign}`;
+          }
+          return `<p${serializeAttrsToHTMLString(htmlAttrs)}>${serializeChildrenToHTMLString(children)}</p>`;
+        },
         heading({ node, children }) {
           const attrs = node.attrs as Record<string, unknown> | undefined;
           const rawLevel = getNumberAttr(attrs, "level", 2);
@@ -132,7 +149,7 @@ export function renderRichTextDocument(input: string | JSONContent): RenderedRic
           const htmlAttrs: Record<string, string> = {};
 
           const textAlign = getStringAttr(attrs, "textAlign");
-          if (textAlign && textAlign !== "left") {
+          if (ALLOWED_TEXT_ALIGNS.has(textAlign)) {
             htmlAttrs.style = `text-align: ${textAlign}`;
           }
 
@@ -154,7 +171,7 @@ export function renderRichTextDocument(input: string | JSONContent): RenderedRic
           const attrs = node.attrs as Record<string, unknown> | undefined;
           const latex = getStringAttr(attrs, "latex");
           const rendered = katex.renderToString(latex, {
-            throwOnError: false,
+            ...KATEX_SAFE_OPTIONS,
             displayMode: false
           });
           return `<span class="math-inline">${rendered}</span>`;
@@ -164,7 +181,7 @@ export function renderRichTextDocument(input: string | JSONContent): RenderedRic
           const attrs = node.attrs as Record<string, unknown> | undefined;
           const latex = getStringAttr(attrs, "latex");
           const rendered = katex.renderToString(latex, {
-            throwOnError: false,
+            ...KATEX_SAFE_OPTIONS,
             displayMode: true
           });
           return `<div class="math-block my-4 overflow-x-auto">${rendered}</div>`;

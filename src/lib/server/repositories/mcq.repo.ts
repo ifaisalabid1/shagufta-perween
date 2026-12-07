@@ -100,7 +100,10 @@ function renderSafeOptionText(raw: string): { html: string; hasMath: boolean } {
       html += katex.renderToString(latex, {
         displayMode: Boolean(displayLatex),
         throwOnError: false,
-        strict: "ignore"
+        strict: "ignore",
+        trust: false,
+        maxSize: 10,
+        maxExpand: 1000
       });
     } else {
       html += escapeHtml(match[0]);
