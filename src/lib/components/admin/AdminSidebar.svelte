@@ -13,6 +13,7 @@
   import LogOutIcon from "@lucide/svelte/icons/log-out";
   import MailIcon from "@lucide/svelte/icons/mail";
   import RouteIcon from "@lucide/svelte/icons/route";
+  import UserCogIcon from "@lucide/svelte/icons/user-cog";
   import UsersIcon from "@lucide/svelte/icons/users";
   import * as Avatar from "#lib/components/ui/avatar/index.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
@@ -245,6 +246,15 @@
         <Button variant="outline" size="sm" class="flex-1" href={resolve("/(public)")}>
           <ExternalLinkIcon data-icon="inline-start" />
           Public Site
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          href={resolve("/(admin)/admin/account")}
+          title="Account & password"
+        >
+          <UserCogIcon />
+          <span class="sr-only">Account &amp; password</span>
         </Button>
         <form method="POST" action={`${resolve("/(admin)/admin")}?/logout`} use:enhance>
           <Button type="submit" variant="ghost" size="sm" title="Sign out">

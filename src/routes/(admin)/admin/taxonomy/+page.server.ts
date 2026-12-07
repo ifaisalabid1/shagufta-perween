@@ -13,9 +13,10 @@ import {
   getFormString,
   handleActionError,
   validationFail,
-  type ActionFailureBody
+  type ActionFailureBody,
+  permissionDenied
 } from "#lib/server/actions/helpers.ts";
-import { requireEditorial, requireEditorialPage } from "#lib/server/auth/guards.ts";
+import { requireEditorial, requireEditorialPage, hasPermission } from "#lib/server/auth/guards.ts";
 import { isForeignKeyConstraintError } from "#lib/server/repositories/errors.ts";
 import {
   createBoard,
@@ -123,7 +124,10 @@ export const actions: Actions = {
   },
 
   deleteBoard: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { taxonomy: ["delete"] })) {
+      return permissionDenied("delete taxonomy records");
+    }
     try {
       const formData = await request.formData();
       const idCheck = parseEntityId(formData);
@@ -202,7 +206,10 @@ export const actions: Actions = {
   },
 
   deleteGrade: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { taxonomy: ["delete"] })) {
+      return permissionDenied("delete taxonomy records");
+    }
     try {
       const formData = await request.formData();
       const idCheck = parseEntityId(formData);
@@ -287,7 +294,10 @@ export const actions: Actions = {
   },
 
   deleteSubject: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { taxonomy: ["delete"] })) {
+      return permissionDenied("delete taxonomy records");
+    }
     try {
       const formData = await request.formData();
       const idCheck = parseEntityId(formData);
@@ -368,7 +378,10 @@ export const actions: Actions = {
   },
 
   deleteChapter: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { taxonomy: ["delete"] })) {
+      return permissionDenied("delete taxonomy records");
+    }
     try {
       const formData = await request.formData();
       const idCheck = parseEntityId(formData);

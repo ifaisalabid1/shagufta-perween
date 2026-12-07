@@ -6,9 +6,10 @@ import {
   getFormString,
   handleActionError,
   validationFail,
-  type ActionFailureBody
+  type ActionFailureBody,
+  permissionDenied
 } from "#lib/server/actions/helpers.ts";
-import { requireEditorial, requireEditorialPage } from "#lib/server/auth/guards.ts";
+import { requireEditorial, requireEditorialPage, hasPermission } from "#lib/server/auth/guards.ts";
 import type { PublishStatus } from "#lib/server/db/schema/content.ts";
 import type { McqDifficulty } from "#lib/server/db/schema/mcq.ts";
 import { deleteMcqTest, listMcqTests } from "#lib/server/repositories/mcq.repo.ts";
@@ -65,7 +66,10 @@ export const load: PageServerLoad = ({ locals, url }) => {
 
 export const actions: Actions = {
   delete: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { mcq: ["delete"] })) {
+      return permissionDenied("delete MCQ tests");
+    }
     try {
       const formData = await request.formData();
       const parsed = parseWithSchema(uuidSchema, getFormString(formData, "id"));

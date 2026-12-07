@@ -8,9 +8,10 @@ import {
   getFormString,
   handleActionError,
   validationFail,
-  type ActionFailureBody
+  type ActionFailureBody,
+  permissionDenied
 } from "#lib/server/actions/helpers.ts";
-import { requireEditorial, requireEditorialPage } from "#lib/server/auth/guards.ts";
+import { requireEditorial, requireEditorialPage, hasPermission } from "#lib/server/auth/guards.ts";
 import type { StorageBucketKind } from "#lib/server/db/schema/media.ts";
 import {
   createMediaAsset,
@@ -227,7 +228,10 @@ export const actions: Actions = {
   },
 
   delete: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { media: ["delete"] })) {
+      return permissionDenied("delete media files");
+    }
     try {
       const formData = await request.formData();
       const idParsed = parseWithSchema(uuidSchema, getFormString(formData, "id"));

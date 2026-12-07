@@ -10,9 +10,10 @@ import {
   getFormString,
   handleActionError,
   validationFail,
-  type ActionFailureBody
+  type ActionFailureBody,
+  permissionDenied
 } from "#lib/server/actions/helpers.ts";
-import { requireEditorial, requireEditorialPage } from "#lib/server/auth/guards.ts";
+import { requireEditorial, requireEditorialPage, hasPermission } from "#lib/server/auth/guards.ts";
 import {
   createMcqQuestion,
   deleteMcqQuestion,
@@ -132,7 +133,10 @@ export const actions: Actions = {
   },
 
   deleteTest: ({ locals, params }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { mcq: ["delete"] })) {
+      return permissionDenied("delete MCQ tests");
+    }
     try {
       const idCheck = parseWithSchema(uuidSchema, params.id);
       if (!idCheck.success) {

@@ -2,6 +2,8 @@
 Description=StudyPortal SvelteKit Bun Server
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -12,26 +14,41 @@ EnvironmentFile=/etc/studyportal/app.env
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3000
-Environment=BODY_SIZE_LIMIT=60M
+# Uploads go browser -> R2 directly, so the app only receives forms and rich-text JSON.
+Environment=BODY_SIZE_LIMIT=4M
 Environment=PROTOCOL_HEADER=x-forwarded-proto
 Environment=HOST_HEADER=x-forwarded-host
 # Default for Cloudflare Proxy (Orange Cloud) -> Caddy/Nginx -> Bun.
-# Lock ports 80/443 on the VPS firewall strictly to Cloudflare IPs so visitors cannot spoof CF-Connecting-IP.
+# Lock ports 80/443 to Cloudflare IPs AND enable Authenticated Origin Pulls so nobody can
+# reach the origin directly and spoof CF-Connecting-IP.
 Environment=ADDRESS_HEADER=cf-connecting-ip
-# Alternative without Cloudflare (direct Caddy/Nginx -> Bun):
-# Environment=ADDRESS_HEADER=x-forwarded-for
-# Environment=XFF_DEPTH=1
+Environment=AUTH_CLIENT_IP_HEADER=cf-connecting-ip
+# Alternative without Cloudflare (direct Nginx -> Bun; nginx sets X-Real-IP itself):
+# Environment=ADDRESS_HEADER=x-real-ip
+# Environment=AUTH_CLIENT_IP_HEADER=x-real-ip
+# Drain in-flight requests for up to 15s; systemd waits 25s before SIGKILL so the
+# graceful shutdown (and the SQLite WAL checkpoint) always gets to run.
+Environment=SHUTDOWN_TIMEOUT=15
+TimeoutStopSec=25
 ExecStart=/usr/local/bin/bun ./build/index.js
 Restart=on-failure
 RestartSec=3
-TimeoutStopSec=20
 LimitNOFILE=65535
 
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0027
 ReadWritePaths=/srv/studyportal/data
 
 [Install]

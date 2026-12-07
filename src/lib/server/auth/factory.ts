@@ -17,6 +17,13 @@ export interface CreateAuthOptions {
     token: string;
   }) => Promise<void>;
   extraPlugins?: BetterAuthPlugin[];
+  /**
+   * The single header holding the real client IP. It must be one your proxy sets and
+   * overwrites (Cloudflare's cf-connecting-ip, or x-real-ip from your own nginx), and it
+   * should match the adapter's ADDRESS_HEADER. Never use x-forwarded-for: its left-most
+   * value is client-controlled.
+   */
+  clientIpHeader?: string;
 }
 
 export function createAuth(options: CreateAuthOptions) {
@@ -27,7 +34,7 @@ export function createAuth(options: CreateAuthOptions) {
     trustedOrigins: options.trustedOrigins,
     advanced: {
       ipAddress: {
-        ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for"]
+        ipAddressHeaders: [options.clientIpHeader?.trim().toLowerCase() || "cf-connecting-ip"]
       }
     },
     database: drizzleAdapter(options.db, {
@@ -51,9 +58,11 @@ export function createAuth(options: CreateAuthOptions) {
     session: {
       expiresIn: 60 * 60 * 24 * 7, // 7 days
       updateAge: 60 * 60 * 24, // refresh daily
+      // Disabled so bans, role changes, 2FA enrolment and session revocation take effect
+      // on the next request. Only admin users carry a session, so the per-request
+      // SQLite lookup is negligible.
       cookieCache: {
-        enabled: true,
-        maxAge: 60 * 5
+        enabled: false
       }
     },
     plugins: [

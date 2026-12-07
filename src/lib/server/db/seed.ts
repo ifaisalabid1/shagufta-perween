@@ -1970,5 +1970,11 @@ export function seedDatabase(
 }
 
 if (import.meta.main) {
+  if (process.env.NODE_ENV === "production" && !Bun.argv.includes("--force")) {
+    console.error(
+      "Refusing to load demo seed data while NODE_ENV=production. Re-run with `bun run db:seed -- --force` if this is intentional."
+    );
+    process.exit(1);
+  }
   seedDatabase();
 }

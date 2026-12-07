@@ -30,3 +30,6 @@ vite.config.ts.timestamp-*
 *.db-shm
 
 landing-page.html
+/build.new
+/build.prev
+/build.failed

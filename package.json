@@ -16,12 +16,15 @@
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "lint": "prettier --check . && eslint .",
     "format": "prettier --write .",
+    "test": "bun test src",
     "db:generate": "bunx drizzle-kit generate",
     "db:migrate": "bun run src/lib/server/db/migrate.ts",
     "db:studio": "bunx drizzle-kit studio",
     "db:seed": "bun run src/lib/server/db/seed.ts",
     "db:backup": "bun run src/lib/server/db/backup.ts",
-    "auth:create-admin": "bun run src/lib/server/auth/create-admin.ts"
+    "db:prune": "bun run src/lib/server/db/prune.ts",
+    "auth:create-admin": "bun run src/lib/server/auth/create-admin.ts",
+    "verify": "bun run format && bun run lint && bun run check && bun run test && bun run build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -77,5 +80,8 @@
     "@better-auth/drizzle-adapter": "^1.7.30",
     "better-auth": "^1.7.30",
     "drizzle-orm": "^0.45.4"
+  },
+  "engines": {
+    "bun": ">=1.3.0"
   }
 }

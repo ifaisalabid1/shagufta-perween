@@ -6,9 +6,10 @@ import {
   getFormString,
   handleActionError,
   validationFail,
-  type ActionFailureBody
+  type ActionFailureBody,
+  permissionDenied
 } from "#lib/server/actions/helpers.ts";
-import { requireEditorial, requireEditorialPage } from "#lib/server/auth/guards.ts";
+import { requireEditorial, requireEditorialPage, hasPermission } from "#lib/server/auth/guards.ts";
 import type { ArticleType, PublishStatus } from "#lib/server/db/schema/content.ts";
 import { deleteArticle, listArticles } from "#lib/server/repositories/articles.repo.ts";
 import { listBoards } from "#lib/server/repositories/taxonomy.repo.ts";
@@ -64,7 +65,10 @@ export const load: PageServerLoad = ({ locals, url }) => {
 
 export const actions: Actions = {
   delete: async ({ locals, request }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { content: ["delete"] })) {
+      return permissionDenied("delete study articles");
+    }
     try {
       const formData = await request.formData();
       const parsed = parseWithSchema(uuidSchema, getFormString(formData, "id"));

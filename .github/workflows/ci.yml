@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ./data/ci.db
+      BETTER_AUTH_SECRET: ci-only-secret-not-used-anywhere-else-000
+      BETTER_AUTH_URL: http://localhost:3000
+      PUBLIC_SITE_URL: https://example.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Type-check
+        run: bun run check
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Unit tests
+        run: bun run test
+
+      - name: Migrations match schema
+        run: |
+          bun run db:migrate
+          bunx drizzle-kit check
+          bunx drizzle-kit generate --name ci-drift-check | tee drift.log
+          grep -q "No schema changes" drift.log
+
+      - name: Build
+        run: bun run build
+
+      - name: Smoke test built server
+        run: |
+          NODE_ENV=production ORIGIN=http://127.0.0.1:3000 PORT=3000 HOST=127.0.0.1 \
+            bun ./build/index.js > server.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:3000/api/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3000/api/health
+          curl -fsS http://127.0.0.1:3000/robots.txt | grep -q "Sitemap:"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: http://127.0.0.1:3000' http://127.0.0.1:3000/api/auth/sign-in/email)" = "404"
+          curl -fsSI http://127.0.0.1:3000/ | grep -qi "content-security-policy"
+
+      - name: Server log on failure
+        if: failure()
+        run: cat server.log || true

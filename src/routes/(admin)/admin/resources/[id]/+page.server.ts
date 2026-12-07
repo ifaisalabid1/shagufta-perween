@@ -9,9 +9,10 @@ import {
   getFormString,
   handleActionError,
   validationFail,
-  type ActionFailureBody
+  type ActionFailureBody,
+  permissionDenied
 } from "#lib/server/actions/helpers.ts";
-import { requireEditorial, requireEditorialPage } from "#lib/server/auth/guards.ts";
+import { requireEditorial, requireEditorialPage, hasPermission } from "#lib/server/auth/guards.ts";
 import { listMediaAssets } from "#lib/server/repositories/media.repo.ts";
 import {
   deleteResource,
@@ -118,7 +119,10 @@ export const actions: Actions = {
   },
 
   delete: ({ locals, params }) => {
-    requireEditorial(locals);
+    const { user } = requireEditorial(locals);
+    if (!hasPermission(user.role, { content: ["delete"] })) {
+      return permissionDenied("delete study resources");
+    }
     try {
       const idCheck = parseWithSchema(uuidSchema, params.id);
       if (!idCheck.success) {

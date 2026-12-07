@@ -24,6 +24,20 @@ export const variables = defineEnvVars({
       : v.pipe(v.string(), v.url("BETTER_AUTH_URL must be a valid URL"))
   },
 
+  AUTH_CLIENT_IP_HEADER: {
+    description:
+      "Header carrying the real client IP for Better-Auth (match the adapter's ADDRESS_HEADER; never x-forwarded-for)",
+    schema: v.pipe(
+      v.optional(v.string(), "cf-connecting-ip"),
+      v.trim(),
+      v.toLowerCase(),
+      v.check(
+        (val) => val !== "x-forwarded-for",
+        "AUTH_CLIENT_IP_HEADER must not be x-forwarded-for"
+      )
+    )
+  },
+
   // Cloudflare R2 (validated lazily in storage service so local DB/Auth dev works before R2 setup)
   R2_ACCOUNT_ID: { schema: optionalString },
   R2_ACCESS_KEY_ID: { schema: optionalString },

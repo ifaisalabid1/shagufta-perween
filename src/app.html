@@ -4,21 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="text-scale" content="scale" />
-    <script>
-      (function () {
-        try {
-          var saved = localStorage.getItem("studyhub-theme");
-          var isDark =
-            saved === "dark" ||
-            (saved !== "light" &&
-              window.matchMedia &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.classList.toggle("dark", Boolean(isDark));
-        } catch {
-          // Ignore storage access failures in private browsing contexts
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

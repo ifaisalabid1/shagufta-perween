@@ -3,9 +3,31 @@ import { isEditorialRole } from "#lib/server/auth/guards.ts";
 import { auth } from "#lib/server/auth/index.ts";
 import { db } from "#lib/server/db/index.ts";
 import { redirects } from "#lib/server/db/schema/index.ts";
-import { type Handle, sequence } from "@sveltejs/kit/hooks";
+import { isSafeInternalPath } from "#lib/schemas/seo.ts";
+import { type Handle, type HandleServerError, sequence } from "@sveltejs/kit/hooks";
 import { svelteKitHandler } from "better-auth/svelte-kit";
 import { eq, sql } from "drizzle-orm";
+
+/**
+ * Better-Auth's HTTP router (/api/auth/*) is not used by this app: sign-in, 2FA,
+ * password changes and user management all run through SvelteKit form actions that
+ * call `auth.api.*` on the server, behind the app's rate limits and 2FA guards.
+ * Exposing the raw router would let callers skip those guards (e.g. an admin who has
+ * not enrolled 2FA could call /api/auth/admin/* directly), so only the endpoints
+ * listed here are reachable over HTTP. Add to this list if you adopt `authClient`.
+ */
+const AUTH_HTTP_ALLOWLIST: ReadonlySet<string> = new Set(["/api/auth/ok"]);
+
+const authSurfaceHandle: Handle = ({ event, resolve }) => {
+  const { pathname } = event.url;
+  if (pathname.startsWith("/api/auth/") && !AUTH_HTTP_ALLOWLIST.has(pathname)) {
+    return Response.json(
+      { error: "NOT_FOUND", message: "Not found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  return resolve(event);
+};
 
 function applySecurityHeaders(headers: Headers, pathname: string): void {
   headers.set("X-Content-Type-Options", "nosniff");
@@ -24,16 +46,19 @@ function applySecurityHeaders(headers: Headers, pathname: string): void {
 }
 
 const securityHeadersHandle: Handle = async ({ event, resolve }) => {
-  event.locals.requestId = crypto.randomUUID();
+  const incomingId = event.request.headers.get("cf-ray") ?? "";
+  event.locals.requestId = /^[\w-]{1,64}$/.test(incomingId) ? incomingId : crypto.randomUUID();
   const response = await resolve(event);
 
   try {
     applySecurityHeaders(response.headers, event.url.pathname);
+    response.headers.set("X-Request-Id", event.locals.requestId);
     return response;
   } catch {
     // Response headers can be immutable (e.g. Response.redirect()); clone cleanly
     const headers = new Headers(response.headers);
     applySecurityHeaders(headers, event.url.pathname);
+    headers.set("X-Request-Id", event.locals.requestId);
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -67,16 +92,19 @@ const redirectHandle: Handle = async ({ event, resolve }) => {
     .where(eq(redirects.fromPath, pathname))
     .get();
 
-  if (match) {
+  if (match && isSafeInternalPath(match.toPath)) {
     db.update(redirects)
       .set({ hitCount: sql`${redirects.hitCount} + 1` })
       .where(eq(redirects.id, match.id))
       .run();
 
-    const target = match.toPath.startsWith("http")
-      ? match.toPath
-      : new URL(match.toPath, event.url).toString();
-    return Response.redirect(target, match.statusCode);
+    // Relative Location keeps the redirect on this origin regardless of Host headers
+    return new Response(null, {
+      status: match.statusCode,
+      headers: {
+        Location: match.toPath.includes("?") ? match.toPath : match.toPath + event.url.search
+      }
+    });
   }
 
   return resolve(event);
@@ -159,8 +187,37 @@ const adminGuardHandle: Handle = async ({ event, resolve }) => {
   return resolve(event);
 };
 
+/**
+ * Logs unexpected errors as one JSON line (readable with `journalctl -u studyportal -o cat`)
+ * and shows the visitor a reference id instead of internals. App errors thrown with
+ * `error(...)` and framework errors such as 404s keep SvelteKit's defaults.
+ */
+export const handleError: HandleServerError = (input) => {
+  if (input.kind !== "unknown") return;
+
+  const { error, event } = input;
+  const requestId = event.locals.requestId || crypto.randomUUID();
+  try {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        requestId,
+        method: event.request.method,
+        path: event.url.pathname,
+        route: event.route.id,
+        error:
+          error instanceof Error ? { message: error.message, stack: error.stack } : String(error)
+      })
+    );
+  } catch {
+    // Logging must never throw from handleError
+  }
+  return { message: `Internal Error (ref: ${requestId})` };
+};
+
 export const handle: Handle = sequence(
   securityHeadersHandle,
+  authSurfaceHandle,
   redirectHandle,
   authHandle,
   adminGuardHandle

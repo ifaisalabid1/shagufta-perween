@@ -1,6 +1,7 @@
 import { and, desc, eq, like, or, type SQL } from "drizzle-orm";
 import { db } from "#lib/server/db/index.ts";
-import { resources } from "#lib/server/db/schema/content.ts";
+import { articles, resources } from "#lib/server/db/schema/content.ts";
+import { mcqQuestions } from "#lib/server/db/schema/mcq.ts";
 import { mediaAssets, type StorageBucketKind } from "#lib/server/db/schema/media.ts";
 import { normalizePagination, RepositoryError, runWithConstraintHandling } from "./errors.ts";
 
@@ -104,16 +105,59 @@ export function isMediaAssetReferenced(id: string): boolean {
   return Boolean(ref);
 }
 
+/**
+ * Full usage scan, run before deletion. Images are embedded in rich text by URL (which
+ * contains the object key), so body JSON is searched as well as the key columns.
+ * `_` in keys acts as a LIKE wildcard; that can only produce a false "in use", never a
+ * missed reference.
+ */
+export function findMediaAssetUsage(asset: { id: string; objectKey: string }): string | null {
+  if (isMediaAssetReferenced(asset.id)) {
+    return "a study resource (PDF attachment)";
+  }
+
+  const pattern = `%${asset.objectKey}%`;
+
+  const article = db
+    .select({ title: articles.title })
+    .from(articles)
+    .where(or(eq(articles.coverImageKey, asset.objectKey), like(articles.bodyJson, pattern)))
+    .limit(1)
+    .get();
+  if (article) return `the article "${article.title}"`;
+
+  const resource = db
+    .select({ title: resources.title })
+    .from(resources)
+    .where(or(eq(resources.previewImageKey, asset.objectKey), like(resources.bodyJson, pattern)))
+    .limit(1)
+    .get();
+  if (resource) return `the resource "${resource.title}"`;
+
+  const question = db
+    .select({ id: mcqQuestions.id })
+    .from(mcqQuestions)
+    .where(
+      or(like(mcqQuestions.questionJson, pattern), like(mcqQuestions.explanationJson, pattern))
+    )
+    .limit(1)
+    .get();
+  if (question) return "an MCQ question";
+
+  return null;
+}
+
 export function deleteMediaAsset(id: string) {
   const existing = getMediaAssetById(id);
   if (!existing) {
     throw new RepositoryError(404, "MEDIA_NOT_FOUND", "Media asset not found");
   }
-  if (isMediaAssetReferenced(id)) {
+  const usage = findMediaAssetUsage(existing);
+  if (usage) {
     throw new RepositoryError(
       409,
       "MEDIA_IN_USE",
-      "Cannot delete PDF asset while it is attached to a study resource"
+      `Cannot delete this file while it is used by ${usage}. Remove it there first.`
     );
   }
   db.delete(mediaAssets).where(eq(mediaAssets.id, id)).run();

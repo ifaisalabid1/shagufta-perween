@@ -1,25 +1,43 @@
+# Replace example.com with your domain. Assumes Cloudflare Proxy (orange cloud) with
+# SSL/TLS mode "Full (strict)" and Authenticated Origin Pulls enabled (see DEPLOY.md §3).
+# Requires Caddy >= 2.8 (trust_pool syntax): install from the official Caddy apt repo.
+
+(cloudflare_origin) {
+    # Cloudflare Origin CA certificate + mandatory Authenticated Origin Pulls (mTLS):
+    # only Cloudflare can complete the TLS handshake, so CF-Connecting-IP cannot be spoofed
+    # by anyone who finds the origin IP.
+    tls /etc/ssl/cloudflare/origin.pem /etc/ssl/cloudflare/origin.key {
+        client_auth {
+            mode require_and_verify
+            trust_pool file /etc/ssl/cloudflare/origin-pull-ca.pem
+        }
+    }
+}
+
 www.example.com {
+    import cloudflare_origin
     redir https://example.com{uri} permanent
 }
 
 example.com {
-    # Recommended behind Cloudflare Proxy (Orange Cloud):
-    # Generate a 15-year Cloudflare Origin CA cert + Authenticated Origin Pull CA, then enable:
-    # tls /etc/ssl/cloudflare/origin.pem /etc/ssl/cloudflare/origin.key {
-    #     client_auth {
-    #         mode require_and_verify
-    #         trusted_ca_cert_file /etc/ssl/cloudflare/origin-pull-ca.pem
-    #     }
-    # }
+    import cloudflare_origin
 
     encode zstd gzip
 
+    # Uploads go straight from the browser to R2; the app only receives forms/JSON.
     request_body {
-        max_size 60MB
+        max_size 5MB
     }
 
+    # Applied to every response, including prerendered pages that bypass the app's hooks.
+    # (Deferred because of "-Server", so these replace any upstream copies.)
     header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Cross-Origin-Opener-Policy "same-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
         -Server
     }
 
@@ -30,5 +48,13 @@ example.com {
         health_uri /api/health
         health_interval 30s
         flush_interval -1
+    }
+
+    log {
+        output file /var/log/caddy/studyportal.log {
+            roll_size 50MiB
+            roll_keep 5
+        }
+        format json
     }
 }

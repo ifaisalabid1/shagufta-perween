@@ -200,7 +200,7 @@ export async function sendEditorialInviteEmail(params: {
          <p>An administrator invited you as an <strong>${safeRole}</strong> on ${escapeHtml(PUBLIC_SITE_NAME)}.</p>
          <p><strong>Email:</strong> ${escapeHtml(params.to)}<br />
             <strong>Temporary Password:</strong> <code>${safePassword}</code></p>
-         <p>After signing in, you will be prompted to set up an Authenticator App (2FA) and should update your password.</p>
+         <p>After signing in, you will be prompted to set up an Authenticator App (2FA). Then replace this temporary password under <strong>Account</strong> (the user icon at the bottom of the sidebar).</p>
          <p style="margin:24px 0;">
            <a href="${safeUrl}" style="display:inline-block;padding:12px 20px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">
              Sign In to Admin Panel
@@ -208,7 +208,7 @@ export async function sendEditorialInviteEmail(params: {
          </p>`
   );
 
-  const text = `Hi ${params.name},\n\nYou have been invited as ${params.role} on ${PUBLIC_SITE_NAME}.\nEmail: ${params.to}\nTemporary Password: ${params.tempPassword}\nSign in:
+  const text = `Hi ${params.name},\n\nYou have been invited as ${params.role} on ${PUBLIC_SITE_NAME}.\nEmail: ${params.to}\nTemporary Password: ${params.tempPassword}\nAfter signing in and setting up 2FA, change this password under Account.\nSign in:
       ${params.loginUrl}\n`;
 
   await sendEmail({ to: params.to, subject, html, text });

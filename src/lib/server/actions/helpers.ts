@@ -75,3 +75,10 @@ export function handleActionError(err: unknown) {
     code: "INTERNAL_ERROR"
   });
 }
+
+export function permissionDenied(action: string) {
+  return fail<ActionFailureBody>(403, {
+    error: `Your role is not allowed to ${action}. Ask an administrator.`,
+    code: "FORBIDDEN"
+  });
+}

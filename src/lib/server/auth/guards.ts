@@ -1,4 +1,5 @@
 import { error, redirect } from "@sveltejs/kit";
+import { authRoles, type PermissionRequest } from "#lib/auth/permissions.ts";
 
 export type AuthUser = NonNullable<App.Locals["user"]>;
 export type AuthSession = NonNullable<App.Locals["session"]>;
@@ -88,4 +89,16 @@ export function requireAdminPage(locals: App.Locals): VerifiedEditorialContext {
   }
 
   return ctx;
+}
+
+/**
+ * Checks the declared access-control statements in `src/lib/auth/permissions.ts`.
+ * Session/2FA checks are separate: call `requireEditorial` (or a page guard) first.
+ */
+export function hasPermission(
+  role: string | null | undefined,
+  request: PermissionRequest
+): boolean {
+  if (!isEditorialRole(role)) return false;
+  return authRoles[role].authorize(request).success;
 }

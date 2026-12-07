@@ -35,3 +35,6 @@ export const authRoles = {
   admin: adminRole,
   editor: editorRole
 };
+
+export type EditorialRoleName = keyof typeof authRoles;
+export type PermissionRequest = Parameters<(typeof adminRole)["authorize"]>[0];
