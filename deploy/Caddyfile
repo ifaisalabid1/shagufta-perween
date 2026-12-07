@@ -1,0 +1,21 @@
+example.com {
+    encode zstd gzip
+
+    request_body {
+        max_size 60MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        -Server
+    }
+
+    @immutable path /_app/immutable/*
+    header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+    reverse_proxy 127.0.0.1:3000 {
+        health_uri /api/health
+        health_interval 30s
+        flush_interval -1
+    }
+}
