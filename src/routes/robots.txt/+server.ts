@@ -5,7 +5,7 @@ export const GET: RequestHandler = () => {
   const siteUrl = getSiteUrl();
   const body = [
     "User-agent: *",
-    "Allow: /",
+    "Disallow: /",
     "Disallow: /admin",
     "Disallow: /api/",
     "Disallow: /downloads/",
