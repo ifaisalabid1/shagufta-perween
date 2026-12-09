@@ -1,0 +1,66 @@
+# Production stack: Cloudflare Tunnel -> Caddy -> SvelteKit/Bun app (SQLite on a volume).
+# No ports are published on the VPS: all traffic arrives through the outbound tunnel.
+# Settings come from ./.env (copy .env.example and fill it in). See deploy/DEPLOY.md.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        PUBLIC_SITE_NAME: ${PUBLIC_SITE_NAME:-StudyPortal}
+        PUBLIC_SITE_URL: ${PUBLIC_SITE_URL:?Set PUBLIC_SITE_URL in .env}
+        PUBLIC_R2_CDN_URL: ${PUBLIC_R2_CDN_URL:-}
+        PUBLIC_CF_IMAGE_DOMAIN: ${PUBLIC_CF_IMAGE_DOMAIN:-}
+    image: studyportal-app:latest
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      # These win over .env so the container layout and Cloudflare setup stay consistent
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_URL: /app/data/app.db
+      ORIGIN: ${PUBLIC_SITE_URL}
+      BETTER_AUTH_URL: ${PUBLIC_SITE_URL}
+      # Real visitor IP, set by Cloudflare. Safe because the app is only reachable via the tunnel.
+      ADDRESS_HEADER: cf-connecting-ip
+      AUTH_CLIENT_IP_HEADER: cf-connecting-ip
+    volumes:
+      - app-data:/app/data
+    # Lets the server drain requests and checkpoint SQLite before Docker kills it
+    stop_grace_period: 25s
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      app:
+        condition: service_healthy
+    logging: *logging
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      - caddy
+    logging: *logging
+
+volumes:
+  app-data:
+  caddy-data:

@@ -1,258 +1,415 @@
-# Production Deployment Guide — Hostinger VPS (Debian 13) + Cloudflare
+# Deploying StudyPortal on a Hostinger VPS with Docker + Cloudflare
 
-This guide deploys the platform on a **Hostinger VPS running Debian 13 (Trixie)** with **Bun**, **SQLite (WAL + FTS5)**, **Cloudflare Proxy + R2 + Images**, and **Caddy** or **Nginx**.
+This guide assumes you have never set up a server before. Run the commands in order.
+Lines starting with `#` are comments; you don't type them.
+
+## How it fits together
+
+```
+Visitor ──HTTPS──► Cloudflare ──(encrypted tunnel)──► VPS: cloudflared ─► caddy ─► app (Bun + SQLite)
+```
+
+- **app** – your SvelteKit site, built into a Docker image. Database: a SQLite file on a Docker volume.
+- **caddy** – small internal proxy: `www` → bare domain redirect and security headers.
+- **cloudflared** – Cloudflare Tunnel. It connects **out** from your VPS to Cloudflare, so the VPS needs **no open web ports**,
+  no SSL certificates, and nobody can bypass Cloudflare to reach your server directly.
+
+Placeholders used below. Replace them everywhere:
+
+| Placeholder        | Meaning                                      |
+| ------------------ | -------------------------------------------- |
+| `YOUR_VPS_IP`      | The VPS IP shown in Hostinger hPanel         |
+| `yourdomain.com`   | Your Cloudflare domain                       |
+| `YOUR_GITHUB_USER` | Your GitHub username, `REPO` your repository |
 
 ---
 
-## 1. Hostinger VPS Preparation (Debian 13 Trixie)
+## Step 0 — On your own computer: push the code
 
-### Base packages, NTP clock sync & security updates
+The server downloads your code from GitHub. Commit the Docker files and push:
 
 ```bash
-sudo apt update && sudo apt upgrade -y
-sudo apt install -y curl unzip git ca-certificates chrony ufw unattended-upgrades
-sudo dpkg-reconfigure -plow unattended-upgrades
-timedatectl status   # Verify NTP is synchronized (drift >30s breaks TOTP 2FA)
+git add Dockerfile .dockerignore docker-compose.yml deploy/ .env.example
+git commit -m "Dockerize for VPS deployment"
+git push
 ```
 
-### Add a 2 GB swapfile (prevents Vite 8 / Rolldown OOM on 1–2 GB VPS plans)
+(A private GitHub repository is fine; step 6 gives the server read access.)
+
+If you don't already have an SSH key on your computer, create one (press Enter at every question):
 
 ```bash
+ssh-keygen -t ed25519 -C "my-laptop"
+cat ~/.ssh/id_ed25519.pub      # your PUBLIC key; you'll paste it in a moment
+```
+
+---
+
+## Step 1 — Hostinger: choose the OS and log in
+
+1. In **hPanel → VPS → your server → OS & Panel → Operating System**, install a **plain OS**: **Debian 13** or **Ubuntu 24.04**
+   (no control panel). If you pick Hostinger's "Ubuntu with Docker" template, you can skip Step 4.
+2. Set a root password when asked. In **hPanel → VPS → Settings → SSH keys**, add the public key you printed above.
+3. Log in from your computer's terminal:
+
+```bash
+ssh root@YOUR_VPS_IP
+# type "yes" the first time it asks about the fingerprint
+```
+
+You are now typing commands **on the server**. Everything until Step 10 runs there.
+
+---
+
+## Step 2 — Create your own user (don't work as root)
+
+```bash
+adduser deploy                       # choose a password; other questions can be left blank
+usermod -aG sudo deploy
+mkdir -p /home/deploy/.ssh
+cp /root/.ssh/authorized_keys /home/deploy/.ssh/
+chown -R deploy:deploy /home/deploy/.ssh
+chmod 700 /home/deploy/.ssh && chmod 600 /home/deploy/.ssh/authorized_keys
+```
+
+**Open a second terminal on your computer** and check the new user works _before_ locking root out:
+
+```bash
+ssh deploy@YOUR_VPS_IP
+sudo whoami        # should print: root
+```
+
+If that worked, switch off password logins and root login (in the `deploy` session):
+
+```bash
+sudo tee /etc/ssh/sshd_config.d/99-hardening.conf >/dev/null <<'EOF'
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+sudo systemctl restart ssh
+```
+
+From now on log in with `ssh deploy@YOUR_VPS_IP`. (If you ever lock yourself out, hPanel has a browser terminal.)
+
+---
+
+## Step 3 — Basic server setup
+
+```bash
+# Updates + useful tools
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y git curl ca-certificates ufw unattended-upgrades chrony
+
+# Automatic security updates (choose "Yes")
+sudo dpkg-reconfigure -plow unattended-upgrades
+
+# Clock must be correct, or 2FA codes fail. Look for "System clock synchronized: yes"
+timedatectl status
+
+# Firewall: only SSH is needed. Web traffic comes through the Cloudflare Tunnel.
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow OpenSSH
+sudo ufw enable          # answer "y"
+sudo ufw status
+
+# 2 GB swap so building the site can't run out of memory
 sudo fallocate -l 2G /swapfile
 sudo chmod 600 /swapfile
 sudo mkswap /swapfile
 sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
-
-### Cap `journald` disk usage & harden SSH
-
-```bash
-sudo sed -i 's/^#SystemMaxUse=.*/SystemMaxUse=500M/' /etc/systemd/journald.conf
-sudo systemctl restart systemd-journald
-```
-
-Ensure SSH uses key-based authentication (`PasswordAuthentication no` in `/etc/ssh/sshd_config`).
-
-### Install Caddy ≥ 2.8 from the official repository (if using Caddy)
-
-`deploy/Caddyfile` uses the `trust_pool` syntax for Authenticated Origin Pulls, which needs Caddy 2.8+. Debian's own package can be older, so use Caddy's apt repo
-(https://caddyserver.com/docs/install#debian-ubuntu-raspbian) and check with `caddy version`.
-
-### Install Bun globally at `/usr/local/bin/bun`
-
-> **Important:** `studyportal.service` sets `ProtectHome=true`. Installing Bun under `/root/.bun` will fail with `203/EXEC`. Install Bun system-wide:
-
-```bash
-sudo BUN_INSTALL=/usr/local bash -c 'curl -fsSL https://bun.sh/install | bash'
-sudo chmod 755 /usr/local/bin/bun
-/usr/local/bin/bun --version
+free -h                  # "Swap:" should show 2.0Gi
 ```
 
 ---
 
-## 2. Firewall Setup (Lock Origin to Cloudflare IPs)
+## Step 4 — Install Docker
 
-In **Hostinger hPanel Firewall** (and/or Debian `ufw`), allow SSH (`22/tcp`, ideally restricted to your IP) and restrict ports `80/tcp` and `443/tcp` strictly to Cloudflare's IPv4/IPv6
-ranges (`https://www.cloudflare.com/ips-v4` and `https://www.cloudflare.com/ips-v6`):
+These commands work on both Debian and Ubuntu:
 
 ```bash
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow OpenSSH
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL "https://download.docker.com/linux/$(. /etc/os-release && echo "$ID")/gpg" -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
 
-for ip in $(curl -fsS https://www.cloudflare.com/ips-v4); do
-  sudo ufw allow proto tcp from "$ip" to any port 80,443
-done
-for ip in $(curl -fsS https://www.cloudflare.com/ips-v6); do
-  sudo ufw allow proto tcp from "$ip" to any port 80,443
-done
+sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/$(. /etc/os-release && echo "$ID")
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
 
-sudo ufw enable
-sudo ufw status
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# Let "deploy" use docker without sudo
+sudo usermod -aG docker deploy
 ```
 
-Keeping ports 80/443 closed to direct public traffic prevents visitors from bypassing Cloudflare WAF and spoofing `CF-Connecting-IP`. The IP allowlist alone still lets
-_any_ Cloudflare customer's traffic reach the origin, which is why Authenticated Origin Pulls (§3.3) is **required**, not optional: the shipped Caddy/Nginx configs refuse TLS
-handshakes that don't present Cloudflare's client certificate. Re-run the loop above when Cloudflare publishes new ranges.
+**Log out and back in** (`exit`, then `ssh deploy@YOUR_VPS_IP`) so the group change applies. Then check:
+
+```bash
+docker run --rm hello-world      # prints "Hello from Docker!"
+docker compose version
+```
 
 ---
 
-## 3. Cloudflare Configuration
+## Step 5 — Cloudflare: create the tunnel
 
-1. **DNS:** Add **Proxied (Orange Cloud)** `A`/`AAAA` records for `@` (`yourdomain.com`) and `www` pointing to your Hostinger VPS.
-2. **SSL/TLS Mode:** Set strictly to **`Full (strict)`** (never `Flexible`).
-3. **Origin Certificate + Authenticated Origin Pulls (mTLS) — required:**
-   - Go to **SSL/TLS → Origin Server → Create Certificate** (15-year validity for `yourdomain.com`, `*.yourdomain.com`).
-   - Save cert and private key to `/etc/ssl/cloudflare/origin.pem` and `/etc/ssl/cloudflare/origin.key` (`chmod 600` on key).
-   - Enable **SSL/TLS → Origin Server → Authenticated Origin Pulls** and download Cloudflare's `origin-pull-ca.pem` to `/etc/ssl/cloudflare/origin-pull-ca.pem`.
-   - The reverse-proxy configs enforce it (`client_auth … require_and_verify` / `ssl_verify_client on`). Enable it in Cloudflare **before** reloading the proxy, or every
-     request will fail with a TLS error.
-4. **Cache Rules:** Create a Cloudflare Cache Rule to **Bypass Cache** when URI Path starts with `/admin`, `/api`, `/downloads`, or equals `/contact` (protects sessions, CSRF checks,
-   and 60s signed R2 URLs).
-5. **WAF Rate Limiting:** Add a free WAF rate-limit rule covering `/admin/login` and `/contact` in front of the app's in-memory limiter.
-6. **Keep the Content-Security-Policy intact:** the app sends a strict CSP (scripts from this origin only). Turn **off** Rocket Loader, Email Address Obfuscation and
-   any HTML-rewriting features (Speed → Optimization, Scrape Shield), because they inject inline scripts the CSP will block. If you enable Cloudflare Web Analytics, add
-   `https://static.cloudflareinsights.com` to `script-src` and `https://cloudflareinsights.com` to `connect-src` in `vite.config.ts`.
-7. **R2 Buckets & CORS (`R2_PRIVATE_BUCKET`, `R2_PUBLIC_BUCKET`):**
-   - Admin uploads use browser `PUT` directly to R2 presigned URLs. Add this **CORS Policy** on **both** buckets:
-     ```json
-     [
-       {
-         "AllowedOrigins": ["https://yourdomain.com"],
-         "AllowedMethods": ["PUT", "GET", "HEAD"],
-         "AllowedHeaders": ["Content-Type"],
-         "ExposeHeaders": ["ETag"],
-         "MaxAgeSeconds": 3600
-       }
-     ]
-     ```
-   - Attach a Custom Domain (e.g. `https://cdn.yourdomain.com`) to `R2_PUBLIC_BUCKET` and set `PUBLIC_R2_CDN_URL=https://cdn.yourdomain.com`.
-   - To enable `/cdn-cgi/image/...` optimization, enable **Cloudflare Images → Transformations** on `yourdomain.com` and set `PUBLIC_CF_IMAGE_DOMAIN=https://yourdomain.com`.
-   - **Backup retention:** on `R2_PRIVATE_BUCKET` add an **Object lifecycle rule** for prefix `backups/` that deletes objects after e.g. 30 days. The backup job never
-     deletes from R2 itself.
-8. **SMTP Email (Hostinger Port 25 Note):** Hostinger blocks outbound port `25`. Use port `587` (`SMTP_SECURE=false`) or `465` (`SMTP_SECURE=true`) with a transactional SMTP provider
-   (Resend, Brevo, Postmark, Hostinger SMTP) and publish `SPF`, `DKIM`, and `DMARC` records in Cloudflare DNS.
+1. In the Cloudflare dashboard open **Networking → Tunnels** (older layout: **Zero Trust → Networks → Tunnels**).
+2. **Create a tunnel** → type **Cloudflared** → name it `studyportal` → Save.
+3. On the "install connector" screen choose **Docker**. It shows a command containing `--token eyJ...`.
+   **Copy only the long token** after `--token` (starts with `eyJ`). Don't run the command; Docker Compose will run cloudflared.
+   Keep the token secret: anyone with it can serve traffic for your tunnel.
+4. Go to **DNS → Records** for `yourdomain.com` and **delete any existing `A`, `AAAA` or `CNAME` records named
+   `yourdomain.com` (`@`) or `www`**. (The tunnel creates its own, and fails if these exist.) Leave MX/TXT email records alone.
+5. Back in your tunnel → **Routes** (or **Public Hostname**) → **Add route → Published application**:
+   - Subdomain: _(empty)_ · Domain: `yourdomain.com` · Service URL: `http://caddy:80`
+     (older form: Type `HTTP`, URL `caddy:80`)
+   - Add a second one: Subdomain `www` · Domain `yourdomain.com` · Service URL `http://caddy:80`
 
----
+The tunnel will show as "Inactive" until Step 7 starts it. That's expected.
 
-## 4. Create Service User & Environment
+### Other Cloudflare settings (once)
 
-```bash
-sudo useradd --system --home /srv/studyportal --shell /usr/sbin/nologin studyportal
-sudo mkdir -p /srv/studyportal/data /etc/studyportal
-sudo chown -R studyportal:studyportal /srv/studyportal
-```
-
-Deploy or clone the repository to `/srv/studyportal`, then configure `/etc/studyportal/app.env`:
-
-```bash
-sudo cp /srv/studyportal/.env.example /etc/studyportal/app.env
-sudo chown root:studyportal /etc/studyportal/app.env
-sudo chmod 640 /etc/studyportal/app.env
-```
-
-Required production values in `/etc/studyportal/app.env`:
-
-- `DATABASE_URL=/srv/studyportal/data/app.db`
-- `BETTER_AUTH_SECRET` (generate with `openssl rand -base64 32`)
-- `BETTER_AUTH_URL=https://yourdomain.com`
-- `ORIGIN=https://yourdomain.com`
-- `AUTH_CLIENT_IP_HEADER=cf-connecting-ip` (must match `ADDRESS_HEADER` in `studyportal.service`; never `x-forwarded-for`)
-- `PUBLIC_SITE_NAME=StudyPortal`
-- `PUBLIC_SITE_URL=https://yourdomain.com`
-- `PUBLIC_R2_CDN_URL=https://cdn.yourdomain.com`
-- `PUBLIC_CF_IMAGE_DOMAIN=https://yourdomain.com` (optional; leave blank to serve raw R2 URLs)
-- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PRIVATE_BUCKET`, `R2_PUBLIC_BUCKET`
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `CONTACT_TO_EMAIL`
-- Optional retention: `DOWNLOAD_EVENTS_RETENTION_DAYS` (365), `CONTACT_MESSAGES_RETENTION_DAYS` (730, only read/replied messages), `BACKUP_LOCAL_RETENTION_DAYS` (14)
+- **SSL/TLS → Overview:** `Full (strict)`. **SSL/TLS → Edge Certificates:** turn on **Always Use HTTPS**.
+- **Turn OFF** Rocket Loader (Speed → Optimization), Email Address Obfuscation (Scrape Shield) and other HTML-rewriting features.
+  They inject scripts that the site's Content-Security-Policy blocks.
+- **Caching → Cache Rules:** create a rule **Bypass cache** when _URI Path starts with_ `/admin`, `/api`, `/downloads`, **or** _URI Path equals_ `/contact`.
+- **Security → WAF → Rate limiting rules:** one rule covering `/admin/login` and `/contact`.
+- **R2** (file uploads, backups): create two buckets (one private, one public) and an API token (R2 → Manage API tokens, "Object Read & Write").
+  On **both** buckets set this **CORS policy**:
+  ```json
+  [
+    {
+      "AllowedOrigins": ["https://yourdomain.com"],
+      "AllowedMethods": ["PUT", "GET", "HEAD"],
+      "AllowedHeaders": ["Content-Type"],
+      "ExposeHeaders": ["ETag"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+  ```
+  Attach a custom domain such as `cdn.yourdomain.com` to the public bucket.
+  On the private bucket add a **lifecycle rule**: prefix `backups/`, delete after 30 days.
+- **Email:** Hostinger blocks port 25. Use an SMTP provider (Brevo, Resend, Postmark, Hostinger Mail) on port `587`, and add its
+  SPF/DKIM/DMARC records in Cloudflare DNS.
 
 ---
 
-## 5. Install Dependencies, Migrate, Bootstrap Admin & Build
+## Step 6 — Get the code onto the server
 
-> **Critical:** Always source `/etc/studyportal/app.env` before `bun run build` so prerendered static pages (`/about`, `/privacy-policy`, `/terms`, `/disclaimer`) embed your real
-> `PUBLIC_SITE_URL` instead of `localhost`.
+Give the server read-only access to your GitHub repo with a **deploy key**:
 
 ```bash
-cd /srv/studyportal
-sudo -u studyportal -H bash -c '
-  set -a && source /etc/studyportal/app.env && set +a
-  bun install --frozen-lockfile
-  bun run db:migrate
-  bun run build
-'
+ssh-keygen -t ed25519 -C "studyportal-vps" -f ~/.ssh/github_deploy -N ""
+cat ~/.ssh/github_deploy.pub
 ```
 
-Create the first admin without putting the password in shell history or `ps` output:
+On GitHub: **repo → Settings → Deploy keys → Add deploy key**, paste it, leave "Allow write access" **off**.
 
 ```bash
-read -rs -p "Admin password: " ADMIN_PASSWORD && echo
-sudo -u studyportal -H --preserve-env=ADMIN_PASSWORD bash -c '
-  set -a && source /etc/studyportal/app.env && set +a && cd /srv/studyportal
-  bun run auth:create-admin -- --email admin@yourdomain.com --name "Site Admin"
-'
+cat >> ~/.ssh/config <<'EOF'
+Host github.com
+  IdentityFile ~/.ssh/github_deploy
+  IdentitiesOnly yes
+EOF
+chmod 600 ~/.ssh/config
+
+git clone git@github.com:YOUR_GITHUB_USER/REPO.git ~/studyportal
+cd ~/studyportal
+```
+
+---
+
+## Step 7 — Configure and start
+
+Create the settings file from the template:
+
+```bash
+cd ~/studyportal
+cp .env.example .env
+chmod 600 .env
+openssl rand -base64 32       # copy the output: it's your BETTER_AUTH_SECRET
+nano .env
+```
+
+In `nano`, set at least these (arrow keys to move; **Ctrl+O, Enter** saves; **Ctrl+X** exits):
+
+```ini
+BETTER_AUTH_SECRET=<the value openssl printed>
+PUBLIC_SITE_NAME=StudyPortal
+PUBLIC_SITE_URL=https://yourdomain.com
+DOMAIN=yourdomain.com
+CLOUDFLARE_TUNNEL_TOKEN=eyJ...<token from Step 5>
+
+# Uploads (from Step 5 / R2)
+PUBLIC_R2_CDN_URL=https://cdn.yourdomain.com
+R2_ACCOUNT_ID=...
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
+R2_PRIVATE_BUCKET=...
+R2_PUBLIC_BUCKET=...
+
+# Email
+SMTP_HOST=...
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=...
+SMTP_PASS=...
+SMTP_FROM="StudyPortal <no-reply@yourdomain.com>"
+CONTACT_TO_EMAIL=you@yourdomain.com
+```
+
+You can leave `DATABASE_URL`, `BETTER_AUTH_URL`, `ORIGIN` and `AUTH_CLIENT_IP_HEADER` as they are:
+`docker-compose.yml` sets the correct production values for them.
+
+Build the image, create the database tables, then start everything (the first build takes a few minutes).
+Migrations never run automatically when the app starts; you run them as their own step:
+
+```bash
+docker compose build                                        # 1. build the image
+docker compose run --rm --no-deps app bun run db:migrate    # 2. create/update the database tables
+docker compose up -d                                        # 3. start app, caddy, cloudflared
+docker compose ps                 # app should be "healthy", caddy and cloudflared "running"
+docker compose logs -f            # watch logs; Ctrl+C stops watching (the site keeps running)
+```
+
+Step 2 should print `Migrations and FTS5 index applied successfully`. In the logs look for
+`Listening on http://0.0.0.0:3000/`, and from cloudflared
+`Registered tunnel connection`. The tunnel in the Cloudflare dashboard turns **Healthy**.
+
+> `PUBLIC_*` values are baked into the pages at build time. After changing any `PUBLIC_*` value in `.env`, run
+> `docker compose up -d --build`. For other values a restart is enough: `docker compose up -d`.
+
+---
+
+## Step 8 — Create your admin account
+
+```bash
+read -rs -p "Admin password: " ADMIN_PASSWORD && echo && export ADMIN_PASSWORD
+docker compose exec -e ADMIN_PASSWORD app bun run auth:create-admin -- --email you@yourdomain.com --name "Site Admin"
 unset ADMIN_PASSWORD
 ```
 
-> **Note:** `bun run db:seed` loads demo CBSE/ICSE sample data for evaluation. With `NODE_ENV=production` it refuses to run unless you pass `-- --force`.
+(The password is typed hidden and never appears in your shell history.) Then open `https://yourdomain.com/admin/login`,
+sign in, and set up the mandatory 2FA with an authenticator app.
 
 ---
 
-## 6. Install Reverse Proxy & systemd Units
-
-Replace `example.com` in `deploy/Caddyfile` (or `deploy/nginx.conf`) with `yourdomain.com`, uncommenting the Cloudflare Origin CA / `origin-pull-ca.pem` directives:
-
-- **Caddy:** Copy `deploy/Caddyfile` to `/etc/caddy/Caddyfile`, validate with `caddy validate --config /etc/caddy/Caddyfile`, and reload `sudo systemctl reload caddy`.
-- **Nginx:** Copy `deploy/nginx.conf` to `/etc/nginx/sites-available/studyportal.conf`, symlink into `/etc/nginx/sites-enabled/`, remove the default site if unused, and run `sudo nginx
--t && sudo systemctl reload nginx`.
-
-Install and start the Bun app service and the daily maintenance + backup timer (runs `db:prune` then `db:backup`):
+## Step 9 — Check it works
 
 ```bash
-sudo cp /srv/studyportal/deploy/studyportal.service /etc/systemd/system/
-sudo cp /srv/studyportal/deploy/studyportal-backup.service /etc/systemd/system/
-sudo cp /srv/studyportal/deploy/studyportal-backup.timer /etc/systemd/system/
+curl -fsS https://yourdomain.com/api/health                    # {"status":"ok","db":"ok",...}
+curl -sI https://www.yourdomain.com/ | grep -i location        # → https://yourdomain.com/
+curl -sI https://yourdomain.com/ | grep -iE 'content-security-policy|strict-transport|x-frame'
+```
 
-sudo systemctl daemon-reload
-sudo systemctl enable --now studyportal.service
-sudo systemctl enable --now studyportal-backup.timer
+In a browser: visit the home page, `/about`, `/contact`, sign in to `/admin`, upload a PDF and an image in **Media**.
+Open devtools → Console: there should be no Content-Security-Policy errors.
+
+---
+
+## Step 10 — Daily backups
+
+`deploy/maintenance.sh` prunes old rows and backs up the database (to your private R2 bucket when R2 is configured,
+otherwise into the data volume under `backups/`). Schedule it daily at 02:30 server time:
+
+```bash
+crontab -e        # choose nano if asked
+```
+
+Add this line at the bottom, save and exit:
+
+```
+30 2 * * * /home/deploy/studyportal/deploy/maintenance.sh >> /home/deploy/maintenance.log 2>&1
+```
+
+Test it once now:
+
+```bash
+~/studyportal/deploy/maintenance.sh
 ```
 
 ---
 
-## 7. Post-Deploy Verification
+## Updating the site later
 
-1. `curl -fsS https://yourdomain.com/api/health` → `{"status":"ok","db":"ok",...}`
-2. `curl -I https://yourdomain.com/robots.txt` → `200 OK` with `Sitemap:` directive
-3. `curl -I https://yourdomain.com/sitemap.xml` → `200 OK` valid XML sitemap index
-4. `curl -I https://www.yourdomain.com/` → `301 Moved Permanently` to `https://yourdomain.com/`
-5. `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://yourdomain.com/api/auth/sign-in/email` → `404` (the raw auth API is closed; sign-in only works via `/admin/login`)
-6. `curl -sI https://yourdomain.com/ | grep -i -E 'content-security-policy|strict-transport|x-frame'` → all three present; the same headers on `/about`
-7. Visit `/about`, `/privacy-policy`, `/terms`, `/disclaimer`, `/contact`, and test uploading a PDF + image in `/admin/media` after signing in at `/admin/login` and configuring **TOTP
-   2FA** on `/admin/setup-2fa`. Then open **Account** (user icon, sidebar footer) and confirm password change works.
-8. Open the browser devtools console on the home page, an article with math, and the admin editor: there must be no `Content-Security-Policy` violations.
+On your computer: commit and `git push`. Then on the server:
+
+```bash
+cd ~/studyportal
+./deploy/deploy.sh
+```
+
+It pulls the code, builds a new image, backs up the database, runs the migrations in a one-off container,
+restarts, waits for the health check and
+**rolls back automatically** to the previous image if the new one doesn't come up healthy.
+(Migrations aren't undone by a rollback; see "Restore a backup" if a schema change caused the failure.)
+
+`./deploy/deploy.sh v1.2.0` deploys a specific tag/commit. Afterwards, `git checkout main` returns to normal updates.
 
 ---
 
-## 8. Updating & Restoring Backups
+## Everyday commands (run inside `~/studyportal`)
 
-### Update flow (atomic build swap + automatic build rollback)
+| What                              | Command                                                    |
+| --------------------------------- | ---------------------------------------------------------- |
+| Status                            | `docker compose ps`                                        |
+| Live logs (all / app only)        | `docker compose logs -f` / `docker compose logs -f app`    |
+| Restart the app                   | `docker compose restart app`                               |
+| Stop / start everything           | `docker compose down` / `docker compose up -d`             |
+| Apply changed `.env` (non-PUBLIC) | `docker compose up -d`                                     |
+| Run database migrations by hand   | `docker compose run --rm --no-deps app bun run db:migrate` |
+| Rebuild after `PUBLIC_*` change   | `docker compose up -d --build`                             |
+| Shell inside the app container    | `docker compose exec app sh`                               |
+| Disk usage / clean old images     | `docker system df` / `docker image prune -f`               |
+
+> **Never run `docker compose down -v`.** `-v` deletes the volumes, which contain your database.
+
+---
+
+## Restore a backup
+
+1. Get the backup file onto the server:
+   - From R2: download `backups/YYYY/MM/app-....db.gz` from the private bucket in the Cloudflare dashboard, then from your computer:
+     `scp app-....db.gz deploy@YOUR_VPS_IP:~/studyportal/restore.db.gz`
+   - Local backups: `docker compose exec app ls data/backups`, then
+     `docker compose cp app:/app/data/backups/app-....db.gz ./restore.db.gz`
+2. Restore it:
 
 ```bash
-sudo chmod +x /srv/studyportal/deploy/deploy.sh
-sudo /srv/studyportal/deploy/deploy.sh          # latest main
-sudo /srv/studyportal/deploy/deploy.sh v1.4.0   # or a specific tag/commit
+cd ~/studyportal
+docker compose stop app
+docker compose run --rm --no-deps --entrypoint sh -v "$PWD/restore.db.gz:/tmp/restore.db.gz:ro" app -c '
+  gzip -dc /tmp/restore.db.gz > /app/data/app.db.restored &&
+  rm -f /app/data/app.db-wal /app/data/app.db-shm &&
+  mv /app/data/app.db.restored /app/data/app.db'
+docker compose start app
+docker compose ps        # wait for "healthy"
 ```
 
-The script installs dependencies, runs type-check + unit tests, takes a database snapshot, applies migrations, builds into `build.new`, swaps it into place, restarts the
-service and polls `/api/health`. If the health check fails it restores the previous `build/` and restarts. Migrations are not reversed automatically: restore the pre-deploy
-snapshot (below) if a schema change caused the failure. Write migrations to be additive (new nullable columns/tables) so the previous build keeps working against them.
+Practise this once before launch so you know it works.
 
-### Logs
+---
 
-```bash
-journalctl -u studyportal -f -o cat            # app; unexpected errors are one JSON line with a requestId
-journalctl -u studyportal-backup -n 50 -o cat  # prune + backup runs
-```
+## Troubleshooting
 
-Error pages show `Internal Error (ref: <id>)`; the id is the Cloudflare `cf-ray` (or a UUID) and appears in the `X-Request-Id` response header and in the log line.
+| Symptom                                       | What to check                                                                                                          |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare error **1033** / tunnel "Inactive" | `docker compose logs cloudflared`. Usually a wrong `CLOUDFLARE_TUNNEL_TOKEN`; fix `.env`, then `docker compose up -d`. |
+| Cloudflare **502 / Bad gateway**              | Route's Service URL must be `http://caddy:80`. Check `docker compose ps`: is `app` healthy?                            |
+| `app` keeps restarting                        | `docker compose logs app`: a missing/short `BETTER_AUTH_SECRET` or invalid URL in `.env` is printed there.             |
+| Pages show `localhost` links                  | `PUBLIC_SITE_URL` was wrong at build time. Fix `.env`, then `docker compose up -d --build`.                            |
+| Build killed / "out of memory"                | Check swap with `free -h` (Step 3).                                                                                    |
+| "permission denied … docker.sock"             | You skipped logging out/in after Step 4.                                                                               |
+| DNS record error when adding the tunnel route | Delete the old `@` / `www` records (Step 5.4) and add the route again.                                                 |
+| Can't SSH in any more                         | Use hPanel's browser terminal and check `/etc/ssh/sshd_config.d/99-hardening.conf`.                                    |
 
-### Restore SQLite from backup
-
-`bun run db:backup` runs daily at 02:30 UTC via `studyportal-backup.timer`, snapshots the DB with `VACUUM INTO` on disk (`BACKUP_TMP_DIR` or `dirname(DATABASE_URL)`), compresses with
-gzip, and uploads to `r2://<R2_PRIVATE_BUCKET>/backups/YYYY/MM/app-YYYYMMDD-HHMMSS.db.gz` (or local fallback with 14-day retention controlled by `BACKUP_LOCAL_RETENTION_DAYS`).
-
-```bash
-sudo systemctl stop studyportal.service
-gunzip -c app-YYYYMMDD-HHMMSS.db.gz > /srv/studyportal/data/app.db.restored
-rm -f /srv/studyportal/data/app.db-wal /srv/studyportal/data/app.db-shm
-mv /srv/studyportal/data/app.db.restored /srv/studyportal/data/app.db
-sudo chown studyportal:studyportal /srv/studyportal/data/app.db
-sudo systemctl start studyportal.service
-```
-
-### Practise the restore
-
-Do a restore drill on a spare machine (or a copy of the data directory) at least once before launch and after major schema changes:
-download a recent `backups/…/app-*.db.gz` from R2, restore it as above against a scratch `DATABASE_URL`, start the app and check `/api/health` and a few pages.
+Demo content: `bun run db:seed` needs development packages, so it isn't available in the production image.
+Run it locally if you want sample data for testing.
