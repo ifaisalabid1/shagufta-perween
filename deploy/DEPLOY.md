@@ -6,13 +6,23 @@ Lines starting with `#` are comments; you don't type them.
 ## How it fits together
 
 ```
-Visitor ──HTTPS──► Cloudflare ──(encrypted tunnel)──► VPS: cloudflared ─► caddy ─► app (Bun + SQLite)
+Visitor ──HTTPS──► Cloudflare (orange-cloud A records) ──HTTPS :443──► VPS: caddy ─► app (Bun + SQLite)
 ```
 
 - **app** – your SvelteKit site, built into a Docker image. Database: a SQLite file on a Docker volume.
-- **caddy** – small internal proxy: `www` → bare domain redirect and security headers.
-- **cloudflared** – Cloudflare Tunnel. It connects **out** from your VPS to Cloudflare, so the VPS needs **no open web ports**,
-  no SSL certificates, and nobody can bypass Cloudflare to reach your server directly.
+  Not reachable from the internet; only Caddy talks to it.
+- **caddy** – the web server on port 443. It uses a free **Cloudflare Origin Certificate** and only accepts
+  connections that present **your own** client certificate, which only your Cloudflare zone holds
+  (**Authenticated Origin Pulls**). Nobody can bypass Cloudflare by connecting to your VPS IP directly, not even
+  through another Cloudflare account. It also redirects `www` → bare domain and adds security headers.
+
+Two layers keep direct visitors out:
+
+1. **Authenticated Origin Pulls** (in Caddy): connections without your zone's client certificate are refused. Required.
+   It uses a private CA you create (Step 7), **not** Cloudflare's shared certificate: that one is identical for every
+   Cloudflare customer, so anyone with a Cloudflare account could point their own domain at your IP and get through.
+2. **Hostinger firewall** (in hPanel): port 443 only accepts Cloudflare's IP ranges. Docker's published ports bypass
+   `ufw`, so this has to be done in hPanel, not with `ufw`.
 
 Placeholders used below. Replace them everywhere:
 
@@ -107,7 +117,8 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 # Clock must be correct, or 2FA codes fail. Look for "System clock synchronized: yes"
 timedatectl status
 
-# Firewall: only SSH is needed. Web traffic comes through the Cloudflare Tunnel.
+# Firewall for services on the host itself (SSH). Docker's port 443 bypasses ufw;
+# it is restricted to Cloudflare in the Hostinger firewall (Step 3b) instead.
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow OpenSSH
@@ -122,6 +133,27 @@ sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 free -h                  # "Swap:" should show 2.0Gi
 ```
+
+---
+
+## Step 3b — Hostinger firewall: only Cloudflare may reach port 443
+
+Print Cloudflare's current IP ranges (on the server or your computer):
+
+```bash
+curl -fsS https://www.cloudflare.com/ips-v4; echo; curl -fsS https://www.cloudflare.com/ips-v6; echo
+```
+
+In **hPanel → VPS → your server → Security → Firewall**:
+
+1. **Create firewall configuration**, name it `web`, then open it with **⋯ → Edit**.
+2. Add the SSH rule **first** (Hostinger's firewall drops everything that has no accept rule, so without it you lock
+   yourself out): Action **Accept**, Protocol **TCP**, Port **22**, Source **Any** (or your own IP if it never changes).
+3. For **each** range printed above, add: Action **Accept**, Protocol **TCP**, Port **443**, Source **Custom** →
+   the range (e.g. `173.245.48.0/20`). That's about 22 rules; IPv6 ranges are entered the same way.
+4. Do **not** add a rule for port 80 or 3000. Then **activate/apply** the configuration (takes up to 2 minutes).
+
+Cloudflare rarely changes these ranges. If they do, add the new ones here.
 
 ---
 
@@ -159,25 +191,42 @@ docker compose version
 
 ---
 
-## Step 5 — Cloudflare: create the tunnel
+## Step 5 — Cloudflare: DNS, SSL and certificates
 
-1. In the Cloudflare dashboard open **Networking → Tunnels** (older layout: **Zero Trust → Networks → Tunnels**).
-2. **Create a tunnel** → type **Cloudflared** → name it `studyportal` → Save.
-3. On the "install connector" screen choose **Docker**. It shows a command containing `--token eyJ...`.
-   **Copy only the long token** after `--token` (starts with `eyJ`). Don't run the command; Docker Compose will run cloudflared.
-   Keep the token secret: anyone with it can serve traffic for your tunnel.
-4. Go to **DNS → Records** for `yourdomain.com` and **delete any existing `A`, `AAAA` or `CNAME` records named
-   `yourdomain.com` (`@`) or `www`**. (The tunnel creates its own, and fails if these exist.) Leave MX/TXT email records alone.
-5. Back in your tunnel → **Routes** (or **Public Hostname**) → **Add route → Published application**:
-   - Subdomain: _(empty)_ · Domain: `yourdomain.com` · Service URL: `http://caddy:80`
-     (older form: Type `HTTP`, URL `caddy:80`)
-   - Add a second one: Subdomain `www` · Domain `yourdomain.com` · Service URL `http://caddy:80`
+All of this is in the Cloudflare dashboard for `yourdomain.com`.
 
-The tunnel will show as "Inactive" until Step 7 starts it. That's expected.
+### 5.1 DNS records
+
+**DNS → Records → Add record** (edit them if they already exist):
+
+| Type | Name  | IPv4 address  | Proxy status               |
+| ---- | ----- | ------------- | -------------------------- |
+| `A`  | `@`   | `YOUR_VPS_IP` | **Proxied** (orange cloud) |
+| `A`  | `www` | `YOUR_VPS_IP` | **Proxied** (orange cloud) |
+
+The orange cloud is essential: it hides your VPS IP and sends traffic through Cloudflare.
+(Optional: if your VPS has an IPv6 address, add `AAAA` records the same way.)
+
+### 5.2 SSL mode
+
+- **SSL/TLS → Overview:** set encryption mode to **Full (strict)** (never "Flexible").
+- **SSL/TLS → Edge Certificates:** turn on **Always Use HTTPS**.
+
+### 5.3 Origin Certificate (the certificate Caddy uses)
+
+1. **SSL/TLS → Origin Server → Create Certificate**.
+2. Keep "Generate private key and CSR with Cloudflare", key type **RSA (2048)**, hostnames
+   `yourdomain.com` and `*.yourdomain.com`, validity **15 years**. Select **Create**.
+3. Key format **PEM**. You'll see two boxes: **Origin Certificate** and **Private Key**.
+   **Keep this page open**: the private key is shown only once. You'll paste both into the server in Step 7.
+   (If you lose the key, just create a new certificate.)
+
+### 5.4 Authenticated Origin Pulls
+
+This needs a certificate you create on the server, so it's done in **Step 7** (after the code is on the server).
 
 ### Other Cloudflare settings (once)
 
-- **SSL/TLS → Overview:** `Full (strict)`. **SSL/TLS → Edge Certificates:** turn on **Always Use HTTPS**.
 - **Turn OFF** Rocket Loader (Speed → Optimization), Email Address Obfuscation (Scrape Shield) and other HTML-rewriting features.
   They inject scripts that the site's Content-Security-Policy blocks.
 - **Caching → Cache Rules:** create a rule **Bypass cache** when _URI Path starts with_ `/admin`, `/api`, `/downloads`, **or** _URI Path equals_ `/contact`.
@@ -246,7 +295,6 @@ BETTER_AUTH_SECRET=<the value openssl printed>
 PUBLIC_SITE_NAME=StudyPortal
 PUBLIC_SITE_URL=https://yourdomain.com
 DOMAIN=yourdomain.com
-CLOUDFLARE_TUNNEL_TOKEN=eyJ...<token from Step 5>
 
 # Uploads (from Step 5 / R2)
 PUBLIC_R2_CDN_URL=https://cdn.yourdomain.com
@@ -269,20 +317,55 @@ CONTACT_TO_EMAIL=you@yourdomain.com
 You can leave `DATABASE_URL`, `BETTER_AUTH_URL`, `ORIGIN` and `AUTH_CLIENT_IP_HEADER` as they are:
 `docker-compose.yml` sets the correct production values for them.
 
+### Certificates
+
+Everything goes in `~/studyportal/certs/`. This folder is ignored by git, so keys never end up on GitHub.
+
+**a) Origin Certificate** (from Step 5.3):
+
+```bash
+mkdir -p ~/studyportal/certs && cd ~/studyportal/certs
+nano origin.pem    # paste the "Origin Certificate" box from Step 5.3, save, exit
+nano origin.key    # paste the "Private Key" box from Step 5.3, save, exit
+chmod 600 origin.key
+head -1 origin.pem origin.key      # each must start with "-----BEGIN"
+cd ~/studyportal
+```
+
+**b) Your own Authenticated Origin Pulls certificate:**
+
+```bash
+./deploy/make-aop-cert.sh
+```
+
+This creates a private CA (`aop-ca.pem`, which Caddy trusts) and a client certificate signed by it.
+Now give the client certificate to Cloudflare:
+
+```bash
+cat certs/aop-client.pem     # copy everything, including the BEGIN/END lines
+cat certs/aop-client.key     # copy everything, including the BEGIN/END lines
+```
+
+In Cloudflare: **SSL/TLS → Origin Server → Authenticated Origin Pulls → Zone-level → Upload certificate**.
+Paste the certificate and the key, **Continue**, **Done**. Then switch **zone-level Authenticated Origin Pulls On**.
+
+> Never copy `certs/aop-ca.key` anywhere. It stays on the server and is only used to issue new client certificates.
+> The client certificate is valid for 2 years: see "Renew the Authenticated Origin Pulls certificate" below.
+
 Build the image, create the database tables, then start everything (the first build takes a few minutes).
 Migrations never run automatically when the app starts; you run them as their own step:
 
 ```bash
 docker compose build                                        # 1. build the image
 docker compose run --rm --no-deps app bun run db:migrate    # 2. create/update the database tables
-docker compose up -d                                        # 3. start app, caddy, cloudflared
-docker compose ps                 # app should be "healthy", caddy and cloudflared "running"
+docker compose up -d                                        # 3. start app and caddy
+docker compose ps                 # app "healthy", caddy "running" with 0.0.0.0:443->443/tcp
 docker compose logs -f            # watch logs; Ctrl+C stops watching (the site keeps running)
 ```
 
 Step 2 should print `Migrations and FTS5 index applied successfully`. In the logs look for
-`Listening on http://0.0.0.0:3000/`, and from cloudflared
-`Registered tunnel connection`. The tunnel in the Cloudflare dashboard turns **Healthy**.
+`Listening on http://0.0.0.0:3000/` from the app and no `"level":"error"` lines from caddy. (Caddy's warnings
+`admin endpoint disabled` and `enabling strict SNI-Host enforcement` are expected.)
 
 > `PUBLIC_*` values are baked into the pages at build time. After changing any `PUBLIC_*` value in `.env`, run
 > `docker compose up -d --build`. For other values a restart is enough: `docker compose up -d`.
@@ -309,6 +392,15 @@ curl -fsS https://yourdomain.com/api/health                    # {"status":"ok",
 curl -sI https://www.yourdomain.com/ | grep -i location        # → https://yourdomain.com/
 curl -sI https://yourdomain.com/ | grep -iE 'content-security-policy|strict-transport|x-frame'
 ```
+
+Check that **nobody can skip Cloudflare**. Run this on **your computer** (not the server); it connects straight to the VPS IP:
+
+```bash
+curl -kv --max-time 10 --resolve yourdomain.com:443:YOUR_VPS_IP https://yourdomain.com/
+```
+
+It must **fail**: a timeout means the Hostinger firewall blocked it (good), and a TLS/handshake error means
+Authenticated Origin Pulls refused it (also good). If it returns your page, re-check Step 3b and Step 7b.
 
 In a browser: visit the home page, `/about`, `/contact`, sign in to `/admin`, upload a PDF and an image in **Media**.
 Open devtools → Console: there should be no Content-Security-Policy errors.
@@ -398,18 +490,31 @@ Practise this once before launch so you know it works.
 
 ---
 
+## Renew the Authenticated Origin Pulls certificate (every 2 years)
+
+`./deploy/make-aop-cert.sh` printed the client certificate's expiry date; set a calendar reminder a month before.
+To renew, run it again (it keeps your CA, so Caddy needs no change), then in Cloudflare upload the new
+`certs/aop-client.pem` + `certs/aop-client.key` as in Step 7b and remove the old certificate.
+
+Check the current expiry date any time with `openssl x509 -noout -enddate -in certs/aop-client.pem`.
+
+---
+
 ## Troubleshooting
 
-| Symptom                                       | What to check                                                                                                          |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Cloudflare error **1033** / tunnel "Inactive" | `docker compose logs cloudflared`. Usually a wrong `CLOUDFLARE_TUNNEL_TOKEN`; fix `.env`, then `docker compose up -d`. |
-| Cloudflare **502 / Bad gateway**              | Route's Service URL must be `http://caddy:80`. Check `docker compose ps`: is `app` healthy?                            |
-| `app` keeps restarting                        | `docker compose logs app`: a missing/short `BETTER_AUTH_SECRET` or invalid URL in `.env` is printed there.             |
-| Pages show `localhost` links                  | `PUBLIC_SITE_URL` was wrong at build time. Fix `.env`, then `docker compose up -d --build`.                            |
-| Build killed / "out of memory"                | Check swap with `free -h` (Step 3).                                                                                    |
-| "permission denied … docker.sock"             | You skipped logging out/in after Step 4.                                                                               |
-| DNS record error when adding the tunnel route | Delete the old `@` / `www` records (Step 5.4) and add the route again.                                                 |
-| Can't SSH in any more                         | Use hPanel's browser terminal and check `/etc/ssh/sshd_config.d/99-hardening.conf`.                                    |
+| Symptom                                               | What to check                                                                                                                                                               |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare error **521** (web server is down)         | `docker compose ps`: is caddy running with `443->443`? Is port 443 allowed for Cloudflare's ranges in the hPanel firewall (Step 3b)?                                        |
+| Cloudflare error **522** (timed out)                  | Usually the hPanel firewall: a Cloudflare range missing, or the configuration not applied.                                                                                  |
+| Cloudflare error **525** (SSL handshake failed)       | Zone-level Authenticated Origin Pulls is off, or the uploaded client certificate isn't `certs/aop-client.pem` (Step 7b). `docker compose logs caddy`.                       |
+| Cloudflare error **526** (invalid certificate)        | `certs/origin.pem` / `origin.key` aren't the Origin Certificate from Step 5.3, or SSL mode isn't Full (strict). Restart caddy after fixing: `docker compose restart caddy`. |
+| Caddy won't start / "bind source path does not exist" | A file is missing in `certs/` (`origin.pem`, `origin.key`, `aop-ca.pem`; Step 7). Otherwise `docker compose logs caddy`: often a certificate/key mismatch.                  |
+| Cloudflare **502 / Bad gateway**                      | Check `docker compose ps`: is `app` healthy? `docker compose logs app`.                                                                                                     |
+| `app` keeps restarting                                | `docker compose logs app`: a missing/short `BETTER_AUTH_SECRET` or invalid URL in `.env` is printed there.                                                                  |
+| Pages show `localhost` links                          | `PUBLIC_SITE_URL` was wrong at build time. Fix `.env`, then `docker compose up -d --build`.                                                                                 |
+| Build killed / "out of memory"                        | Check swap with `free -h` (Step 3).                                                                                                                                         |
+| "permission denied … docker.sock"                     | You skipped logging out/in after Step 4.                                                                                                                                    |
+| Can't SSH in any more                                 | Use hPanel's browser terminal and check `/etc/ssh/sshd_config.d/99-hardening.conf`.                                                                                         |
 
 Demo content: `bun run db:seed` needs development packages, so it isn't available in the production image.
 Run it locally if you want sample data for testing.

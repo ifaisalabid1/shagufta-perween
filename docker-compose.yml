@@ -1,5 +1,5 @@
-# Production stack: Cloudflare Tunnel -> Caddy -> SvelteKit/Bun app (SQLite on a volume).
-# No ports are published on the VPS: all traffic arrives through the outbound tunnel.
+# Production stack: Cloudflare (proxied A records) -> Caddy :443 -> SvelteKit/Bun app (SQLite on a volume).
+# Only Caddy's port 443 is published. The app port is reachable only inside the Docker network.
 # Settings come from ./.env (copy .env.example and fill it in). See deploy/DEPLOY.md.
 
 x-logging: &logging
@@ -29,7 +29,7 @@ services:
       DATABASE_URL: /app/data/app.db
       ORIGIN: ${PUBLIC_SITE_URL}
       BETTER_AUTH_URL: ${PUBLIC_SITE_URL}
-      # Real visitor IP, set by Cloudflare. Safe because the app is only reachable via the tunnel.
+      # Real visitor IP, set by Cloudflare. Safe because Caddy only accepts this zone's Cloudflare client cert.
       ADDRESS_HEADER: cf-connecting-ip
       AUTH_CLIENT_IP_HEADER: cf-connecting-ip
     volumes:
@@ -43,22 +43,34 @@ services:
     restart: unless-stopped
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "443:443"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Only the files Caddy needs (the CA key and client key stay out of the container).
+      # create_host_path: false -> a missing file is an error instead of an empty folder.
+      - type: bind
+        source: ./certs/origin.pem
+        target: /certs/origin.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./certs/origin.key
+        target: /certs/origin.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./certs/aop-ca.pem
+        target: /certs/aop-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
       - caddy-data:/data
     depends_on:
       app:
         condition: service_healthy
-    logging: *logging
-
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}
-    depends_on:
-      - caddy
     logging: *logging
 
 volumes:

@@ -1,12 +1,24 @@
-# Internal reverse proxy. Cloudflare terminates HTTPS and the tunnel (cloudflared) forwards
-# plain HTTP to this container, so Caddy must not try to get certificates itself.
-# DOMAIN comes from .env (e.g. example.com).
+# Public HTTPS entry point. DNS: proxied (orange cloud) A records for @ and www -> VPS IP.
+# Cloudflare SSL/TLS mode must be "Full (strict)", with Authenticated Origin Pulls enabled.
+# DOMAIN comes from .env (e.g. example.com). Certificates live in ./certs (see DEPLOY.md).
 {
+	# Certificates are provided by Cloudflare (Origin CA), so no Let's Encrypt and no port 80
 	auto_https off
 	admin off
 }
 
-:80 {
+https://{$DOMAIN}, https://www.{$DOMAIN} {
+	# Cloudflare Origin CA certificate + mandatory Authenticated Origin Pulls (mTLS).
+	# aop-ca.pem is YOUR private CA (deploy/make-aop-cert.sh), whose client certificate is
+	# uploaded only to this zone. Never trust Cloudflare's shared origin-pull CA here: it is
+	# the same for every Cloudflare customer, so any Cloudflare account could reach this server.
+	tls /certs/origin.pem /certs/origin.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /certs/aop-ca.pem
+		}
+	}
+
 	# www -> apex
 	@www host www.{$DOMAIN}
 	redir @www https://{$DOMAIN}{uri} permanent

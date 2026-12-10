@@ -33,3 +33,6 @@ landing-page.html
 /build.new
 /build.prev
 /build.failed
+
+# Cloudflare origin certificates (Docker deployment)
+/certs/

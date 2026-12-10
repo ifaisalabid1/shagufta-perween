@@ -16,3 +16,4 @@ landing-page.html
 docker-compose.yml
 Dockerfile
 .dockerignore
+certs
